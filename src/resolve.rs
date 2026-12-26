@@ -24,6 +24,17 @@ pub(super) fn header(text: &str) -> Result<(Value, &str), usize> {
     }
     Err(1)
 }
+/// Leading path components of a glob that contain no pattern syntax.
+fn literal_prefix(pattern: &Path) -> PathBuf {
+    pattern
+        .components()
+        .take_while(|c| {
+            !c.as_os_str()
+                .to_string_lossy()
+                .contains(['*', '?', '[', ']', '{', '}', '\\'])
+        })
+        .collect()
+}
 #[derive(Default)]
 struct Context {
     seen: BTreeSet<PathBuf>,
@@ -272,11 +283,17 @@ impl Scan {
                 if !self.step() {
                     return ("skipped", "work limit");
                 }
-                let Some(g) = v
+                let Some((start, g)) = v
                     .as_str()
                     .filter(|s| !s.trim().is_empty() && local(Path::new(s)) && s.len() < 1024)
-                    .map(|s| self.label(&self.mapped(s, base)))
-                    .and_then(|s| GlobBuilder::new(&s).literal_separator(true).build().ok())
+                    .map(|s| self.mapped(s, base))
+                    .and_then(|pattern| {
+                        let g = GlobBuilder::new(&self.label(&pattern))
+                            .literal_separator(true)
+                            .build()
+                            .ok()?;
+                        Some((literal_prefix(&pattern), g))
+                    })
                 else {
                     return self.bad_filter(p);
                 };
@@ -298,7 +315,12 @@ impl Scan {
                     .as_ref()
                     .is_some_and(|t| m.is_match(self.label(t)));
                 if !exists {
-                    for file in &self.files {
+                    // Paths sort by component, so files below the literal prefix are contiguous.
+                    for file in self
+                        .files
+                        .range(start.clone()..)
+                        .take_while(|f| f.starts_with(&start))
+                    {
                         if self.work <= 1 {
                             break;
                         }
