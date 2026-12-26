@@ -20,6 +20,21 @@ cargo install --locked --path .
 
 Cargo needs the dependencies cached for an offline build. The scanner itself needs no network access.
 
+## Updating
+
+```sh
+ai-instruction-checker update --check
+ai-instruction-checker update
+```
+
+Only these commands contact GitHub. `--check` reads release metadata without
+changing files. `update` downloads a newer stable release for this platform,
+checks SHA-256 and replaces the running executable for its next invocation.
+The installation directory must be writable. Both commands exit 0 on success
+(including when already current) and 2 on failure. For package-managed installs,
+use your package manager. Older binaries without `update` need a one-time
+manual upgrade to a build that supports it.
+
 ## Configuration
 
 Run from the project root or pass `--root`. The checker reads a TOML file only when you pass `--config`. See the [configuration guide](docs/usage.md) for aliases and limits.

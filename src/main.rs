@@ -1,6 +1,10 @@
 use ai_instruction_checker::*;
 use clap::{Parser, Subcommand};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -30,6 +34,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Install the latest stable release from GitHub.
+    Update {
+        /// Only check availability without downloading or installing the binary.
+        #[arg(long)]
+        check: bool,
+    },
     Check {
         paths: Vec<PathBuf>,
     },
@@ -61,7 +71,26 @@ fn escape(s: &str) -> String {
         .replace(':', "%3A")
 }
 fn main() -> ExitCode {
+    match run(&mut io::stdout().lock()) {
+        Ok(code) => code,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Cannot write output: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(out: &mut impl Write) -> io::Result<ExitCode> {
     let c = Cli::parse();
+    if let Command::Update { check } = c.command {
+        return Ok(agentic_vibes_update::run(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            check,
+        )
+        .into());
+    }
     if let Command::Rules { action } = c.command {
         let mut found = false;
         for &(id, level, help) in RULES {
@@ -70,14 +99,14 @@ fn main() -> ExitCode {
             {
                 continue;
             }
-            println!("{id} [{level}] {help}");
+            writeln!(out, "{id} [{level}] {help}")?;
             found = true
         }
-        return if found {
+        return Ok(if found {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(2)
-        };
+        });
     }
     let agents_only = matches!(c.command, Command::Agents { .. });
     let list = matches!(
@@ -112,7 +141,7 @@ fn main() -> ExitCode {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
-            return ExitCode::from(2);
+            return Ok(ExitCode::from(2));
         }
     };
     if c.estimate_tokens {
@@ -126,17 +155,18 @@ fn main() -> ExitCode {
             || c.fail_on == "warning" && f.severity == "warning"
     });
     match c.format.as_str() {
-        "json" => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+        "json" => writeln!(out, "{}", serde_json::to_string_pretty(&report).unwrap())?,
         "agent-json" => {
             if !list {
                 report.instructions.clear();
                 report.agents.clear()
             }
-            println!("{}", serde_json::to_string(&report).unwrap())
+            writeln!(out, "{}", serde_json::to_string(&report).unwrap())?
         }
         "github" => {
             for f in &report.findings {
-                println!(
+                writeln!(
+                    out,
                     "::{} file={},line={}::{} {}",
                     match f.severity {
                         "info" => "notice",
@@ -147,19 +177,21 @@ fn main() -> ExitCode {
                     f.line,
                     f.rule,
                     f.remediation
-                )
+                )?
             }
         }
         _ => {
-            println!(
+            writeln!(
+                out,
                 "{} | {} | complete={} | {} agents",
                 report.profiles,
                 report.assumptions,
                 report.complete,
                 report.agents.len()
-            );
+            )?;
             for i in report.instructions {
-                println!(
+                writeln!(
+                    out,
                     "{} {} {} {} -> {} scope={} ({}/{}) {}{}",
                     i.order,
                     i.profile,
@@ -173,25 +205,27 @@ fn main() -> ExitCode {
                     i.estimated_tokens
                         .map(|n| format!(" ~{n} tokens"))
                         .unwrap_or_default()
-                )
+                )?
             }
             for a in report.agents {
-                println!(
+                writeln!(
+                    out,
                     "{} {} {} {} {:?}",
                     a.profile, a.name, a.scope, a.origin, a.roles
-                )
+                )?
             }
             for f in report.findings {
-                println!(
+                writeln!(
+                    out,
                     "{}:{} {} {} {} {:?} — {}",
                     f.path, f.line, f.severity, f.rule, f.detail, f.related, f.remediation
-                )
+                )?
             }
         }
     }
-    ExitCode::from(if !report.complete {
+    Ok(ExitCode::from(if !report.complete {
         2
     } else {
         u8::from(failed)
-    })
+    }))
 }

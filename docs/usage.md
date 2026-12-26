@@ -61,6 +61,8 @@ Instruction rows give the logical path, canonical origin, directory, traversal o
 
 ## Limits
 
+The scanner does not read `.gitignore`. When a scan ends with `SCAN_LIMIT` and the detail `work`, list caches, logs and other generated directories in `exclude`.
+
 Discovery skips .git, target, node_modules, vendor and .code-review-graph. The scanner resolves file symlinks. It follows authorized directory links at explicit inputs, .claude, conventional agent directories and within rule trees, up to seven linked levels. Other directory links are skipped. Use a stable checkout while scanning. It limits discovery depth to 96, imports to five levels, delegation depth to 128, unique reads to 4,096 files, each file to 1 MiB, total unique content to 32 MiB and processed content to 96 MiB. Discovery, reads and matching share a 200,000 step budget. Configuration is limited to 64 KiB and 64 fallback names. Reports allow 8,192 instruction rows and 4,096 findings plus a limit diagnostic.
 
 The checker models conventional project layouts. It does not evaluate plugins, trust decisions, hooks, remote sources, arbitrary Markdown syntax or shell expressions. Claude filters use relative globset patterns. Import recognition covers simple whitespace-delimited @paths outside common code spans and fences. Role links use the Codex agent-instructions convention. Tool delegation checks use explicit Claude Agent or Task lists. Model and tool availability can vary. The scanner cannot establish runtime permissions, actual compliance, or semantic consistency. Skill content and scripts belong to [Skill Checker](https://github.com/agentic-vibes/skill-checker).
