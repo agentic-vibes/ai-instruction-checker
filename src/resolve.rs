@@ -272,11 +272,17 @@ impl Scan {
                 if !self.step() {
                     return ("skipped", "work limit");
                 }
-                let Some(g) = v
+                let Some((start, g)) = v
                     .as_str()
                     .filter(|s| !s.trim().is_empty() && local(Path::new(s)) && s.len() < 1024)
-                    .map(|s| self.label(&self.mapped(s, base)))
-                    .and_then(|s| GlobBuilder::new(&s).literal_separator(true).build().ok())
+                    .map(|s| self.mapped(s, base))
+                    .and_then(|pattern| {
+                        let g = GlobBuilder::new(&self.label(&pattern))
+                            .literal_separator(true)
+                            .build()
+                            .ok()?;
+                        Some((self.literal_prefix(&pattern), g))
+                    })
                 else {
                     return self.bad_filter(p);
                 };
@@ -298,7 +304,12 @@ impl Scan {
                     .as_ref()
                     .is_some_and(|t| m.is_match(self.label(t)));
                 if !exists {
-                    for file in &self.files {
+                    // Paths sort by component, so files below the literal prefix are contiguous.
+                    for file in self
+                        .files
+                        .range(start.clone()..)
+                        .take_while(|f| f.starts_with(&start))
+                    {
                         if self.work <= 1 {
                             break;
                         }
@@ -330,6 +341,21 @@ impl Scan {
         } else {
             ("conditional", "path filter")
         }
+    }
+    /// Path up to the first component below the root that contains pattern syntax.
+    fn literal_prefix(&self, pattern: &Path) -> PathBuf {
+        // The root is never a pattern, although `\\?\` or `[x]` in it looks like one.
+        let relative = pattern.strip_prefix(&self.root).unwrap_or(pattern);
+        self.root.join(
+            relative
+                .components()
+                .take_while(|c| {
+                    !c.as_os_str()
+                        .to_string_lossy()
+                        .contains(['*', '?', '[', ']', '{', '}', '\\'])
+                })
+                .collect::<PathBuf>(),
+        )
     }
     fn bad_filter(&mut self, p: &Path) -> (&'static str, &'static str) {
         self.finding("PATH_FILTER", p, 2, "paths", vec![]);

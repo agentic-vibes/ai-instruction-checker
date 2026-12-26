@@ -34,6 +34,12 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Install the latest stable release from GitHub.
+    Update {
+        /// Only check availability without downloading or installing the binary.
+        #[arg(long)]
+        check: bool,
+    },
     Check {
         paths: Vec<PathBuf>,
     },
@@ -77,6 +83,14 @@ fn main() -> ExitCode {
 
 fn run(out: &mut impl Write) -> io::Result<ExitCode> {
     let c = Cli::parse();
+    if let Command::Update { check } = c.command {
+        return Ok(agentic_vibes_update::run(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            check,
+        )
+        .into());
+    }
     if let Command::Rules { action } = c.command {
         let mut found = false;
         for &(id, level, help) in RULES {

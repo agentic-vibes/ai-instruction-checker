@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Visit only the files below the literal prefix of a rule path pattern. A project with thousands of files no longer exhausts the step budget on patterns such as `mobile/**`.
+- Document how to exclude ignored local directories that exhaust the scan budget.
+
 ## 0.1.0
 
 - Resolve nested Claude rules against their own directories and follow authorized rule directory links with cycle checks.

@@ -6,6 +6,7 @@ license = "MIT"
 description = "Offline project instruction and agent diagnostics for Codex and Claude Code"
 
 [dependencies]
+agentic-vibes-update = { path = "updater" }
 clap = { version = "4", features = ["derive"] }
 globset = "0.4"
 regex = "1"
@@ -18,3 +19,7 @@ walkdir = "2"
 
 [dev-dependencies]
 tempfile = "3"
+
+[workspace]
+members = ["updater"]
+default-members = [".", "updater"]
