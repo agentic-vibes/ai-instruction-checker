@@ -3,6 +3,21 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 pub const RULES: &[(&str, &str, &str)] = &[
     (
+        "CONFIG_INPUT",
+        "incomplete",
+        "Check the configured directory and its scope",
+    ),
+    (
+        "FILTER_EXPECTATION",
+        "warning",
+        "Check the rule against the expected consumer path",
+    ),
+    (
+        "ROLE_PAIR",
+        "error",
+        "Restore the configured counterpart and role document",
+    ),
+    (
         "SCAN_LIMIT",
         "incomplete",
         "Reduce the scan scope or file size",
@@ -105,6 +120,36 @@ pub struct Report {
     pub instructions: Vec<Selection>,
     pub agents: Vec<Agent>,
     pub findings: Vec<Finding>,
+    pub discovery: Vec<Discovery>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub coverage: Vec<Pattern>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub declarations: Vec<Declaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unused_suppressions: Option<Vec<usize>>,
+}
+#[derive(Serialize)]
+pub struct Discovery {
+    pub profile: &'static str,
+    pub partial: bool,
+    pub instructions: usize,
+    pub agents: usize,
+}
+#[derive(Serialize)]
+pub struct Pattern {
+    pub rule: String,
+    pub index: usize,
+    pub pattern: String,
+    pub checkout: bool,
+    pub examples: Vec<String>,
+    pub target: bool,
+}
+#[derive(Serialize, Ord, PartialOrd, Eq, PartialEq, Clone)]
+pub struct Declaration {
+    pub key: &'static str,
+    pub agent: String,
+    pub identifier: String,
+    pub used: bool,
 }
 #[derive(Serialize)]
 pub struct Selection {

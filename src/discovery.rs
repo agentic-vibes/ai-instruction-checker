@@ -52,7 +52,19 @@ impl Scan {
         } else {
             Config::default()
         };
+        let valid_path = |s: &str| {
+            !s.trim().is_empty()
+                && local(Path::new(s))
+                && !s.contains(['*', '?', '[', ']', '{', '}'])
+        };
         if config.project_doc_fallback_filenames.len() > 64
+            || config
+                .filter_expectations
+                .iter()
+                .any(|e| !valid_path(&e.rule) || !valid_path(&e.path))
+            || config.role_pairs.iter().any(|r| {
+                r.codex.trim().is_empty() || r.claude.trim().is_empty() || !valid_path(&r.role)
+            })
             || config.suppress.iter().any(|s| {
                 s.reason.trim().is_empty()
                     || s.path.is_empty()
@@ -72,11 +84,7 @@ impl Scan {
                 )
             })
             || config.aliases.keys().any(|k| k.is_empty())
-            || config.filter_examples.iter().any(|s| {
-                s.trim().is_empty()
-                    || !local(Path::new(s))
-                    || s.contains(['*', '?', '[', ']', '{', '}'])
-            })
+            || config.filter_examples.iter().any(|s| !valid_path(s))
             || config
                 .codex_models
                 .iter()
@@ -95,6 +103,9 @@ impl Scan {
             allowed,
             user,
             config,
+            coverage: false,
+            declarations: BTreeSet::new(),
+            expected: BTreeMap::new(),
             dirs: BTreeSet::new(),
             files: BTreeSet::new(),
             cache: BTreeMap::new(),
@@ -130,6 +141,8 @@ impl Scan {
             }
             linked.push((path, 0));
         }
+        let selected = s.explicit_inputs(o, &mut linked);
+        let scan_rules = o.profile != "codex" && !o.agents_only;
         // Check each link before traversing its target. Keep the logical path for reporting.
         while let Some((path, depth)) = linked.pop() {
             if !s.step() {
@@ -192,11 +205,13 @@ impl Scan {
                 if entry.file_type().is_dir() {
                     s.dirs.insert(p);
                 } else if entry.file_type().is_symlink()
-                    && (p.ancestors().any(|a| a.ends_with(".claude/rules"))
-                        || p.starts_with(&rule_dir)
-                        || p.ends_with(".claude")
-                        || p.ends_with(".codex/agents")
-                        || p.ends_with(".claude/agents"))
+                    && (selected.iter().any(|(_, dir, _)| p == *dir)
+                        || scan_rules
+                            && (p.ancestors().any(|a| a.ends_with(".claude/rules"))
+                                || p.starts_with(&rule_dir))
+                        || o.profile != "codex"
+                            && (p.ends_with(".claude") || p.ends_with(".claude/agents"))
+                        || o.profile != "claude-code" && p.ends_with(".codex/agents"))
                 {
                     linked.push((p, depth + 1))
                 } else {
@@ -206,6 +221,32 @@ impl Scan {
                     }
                     s.files.insert(p);
                 }
+            }
+        }
+        for (key, dir, full) in selected {
+            if full
+                && !s
+                    .files
+                    .range(dir.clone()..)
+                    .take_while(|p| p.starts_with(&dir))
+                    .any(|p| {
+                        if key == "rules" {
+                            p.extension().is_some_and(|x| x == "md")
+                        } else {
+                            p.parent() == Some(&dir)
+                                && p.extension().is_some_and(|x| {
+                                    x == if key == "codex_agents" { "toml" } else { "md" }
+                                })
+                        }
+                    })
+            {
+                s.finding(
+                    "CONFIG_INPUT",
+                    &dir,
+                    1,
+                    &format!("{key}: empty (no matching files)"),
+                    vec![],
+                );
             }
         }
         for a in &o.allow {
@@ -231,6 +272,126 @@ impl Scan {
             }
         }
         Ok(s)
+    }
+    fn explicit_inputs(
+        &mut self,
+        o: &Options,
+        starts: &mut Vec<(PathBuf, usize)>,
+    ) -> Vec<(&'static str, PathBuf, bool)> {
+        let mut selected = vec![];
+        let claude = o.profile != "codex";
+        if !claude {
+            self.config.skill_catalog = None
+        }
+        let all = o.paths.is_empty() || o.paths.iter().any(|p| self.root.join(p) == self.root);
+        let agents = self.root.join(
+            self.config
+                .claude_agents
+                .as_deref()
+                .unwrap_or(".claude/agents"),
+        );
+        let check_skills = claude
+            && (all
+                || o.paths.iter().any(|p| {
+                    let p = self.root.join(p);
+                    p.starts_with(&agents) || agents.starts_with(p)
+                }));
+        for (key, value, enabled) in [
+            (
+                "codex_agents",
+                self.config.codex_agents.clone(),
+                o.profile != "claude-code",
+            ),
+            ("claude_agents", self.config.claude_agents.clone(), claude),
+            ("rules", self.config.rules.clone(), claude && !o.agents_only),
+            (
+                "skill_catalog",
+                self.config.skill_catalog.clone(),
+                check_skills,
+            ),
+        ] {
+            let Some(name) = value.filter(|_| enabled) else {
+                continue;
+            };
+            let dir = self.root.join(&name);
+            let full = all || o.paths.iter().any(|p| dir.starts_with(self.root.join(p)));
+            if !full
+                && key != "skill_catalog"
+                && !o.paths.iter().any(|p| self.root.join(p).starts_with(&dir))
+            {
+                continue;
+            }
+            let check = || -> Result<(), &'static str> {
+                if name.trim().is_empty() {
+                    return Err("empty path");
+                }
+                if !self.in_scope(&dir) {
+                    return Err("outside authorized roots");
+                }
+                if self
+                    .config
+                    .exclude
+                    .iter()
+                    .any(|d| dir.starts_with(self.root.join(d)))
+                    || dir.strip_prefix(&self.root).is_ok_and(|rel| {
+                        rel.iter().any(|c| {
+                            matches!(
+                                c.to_str(),
+                                Some(
+                                    ".git"
+                                        | "target"
+                                        | "node_modules"
+                                        | "vendor"
+                                        | ".code-review-graph"
+                                )
+                            )
+                        })
+                    })
+                {
+                    return Err("excluded");
+                }
+                let real = dir.canonicalize().map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        "missing"
+                    } else {
+                        "unreadable"
+                    }
+                })?;
+                if !self.in_scope(&real) {
+                    return Err("outside authorized roots");
+                }
+                if !fs::metadata(&real).map_err(|_| "unreadable")?.is_dir() {
+                    return Err("wrong type");
+                }
+                if fs::read_dir(real)
+                    .map_err(|_| "unreadable")?
+                    .next()
+                    .transpose()
+                    .map_err(|_| "unreadable")?
+                    .is_none()
+                {
+                    return Err("empty");
+                }
+                Ok(())
+            };
+            if let Err(reason) = check() {
+                self.finding("CONFIG_INPUT", &dir, 1, &format!("{key}: {reason}"), vec![]);
+                if key == "skill_catalog" {
+                    self.config.skill_catalog = None
+                }
+            } else if key != "skill_catalog" {
+                if full
+                    && (!dir.starts_with(&self.root)
+                        || dir
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir))
+                {
+                    starts.push((dir.clone(), 0));
+                }
+                selected.push((key, dir, full));
+            }
+        }
+        selected
     }
     pub(super) fn step(&mut self) -> bool {
         if self.work == 0 {

@@ -4,6 +4,32 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "filter_expectations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["rule", "path", "matches"],
+        "properties": {
+          "rule": { "type": "string", "pattern": "\\S" },
+          "path": { "type": "string", "pattern": "\\S" },
+          "matches": { "type": "boolean" }
+        }
+      }
+    },
+    "role_pairs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["codex", "claude", "role"],
+        "properties": {
+          "codex": { "type": "string", "pattern": "\\S" },
+          "claude": { "type": "string", "pattern": "\\S" },
+          "role": { "type": "string", "pattern": "\\S" }
+        }
+      }
+    },
     "filter_examples": {
       "type": "array",
       "items": { "type": "string", "minLength": 1, "description": "Literal project-relative consumer path without glob syntax" }

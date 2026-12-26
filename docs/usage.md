@@ -74,3 +74,36 @@ Use `--estimate-tokens` in text or full JSON output to estimate each row from in
 Codex starts at the nearest Git root within the scan or at the working directory if it finds none. The default project budget is 32,768 bytes. A separate user directory does not consume that budget. Claude Code uses `claude-md-or-agents-md` by default. Choose `claude-md`, `claude-md-and-agents-md` or `managed-only` to model a different setting. Nested Claude rules use paths relative to the directory containing their .claude folder. Configuring a custom rules directory replaces the conventional tree and uses the scan root as its base.
 
 Conflict warnings compare literal Always and Never directives in the same directory outside common fenced examples. The later occurrence points to the earlier one. Nested directories have separate scopes. The checker cannot determine how a model would resolve a contradiction.
+
+## Migrating from 0.1.0
+
+A missing conventional directory is still optional. Explicit `codex_agents`, `claude_agents`, `rules` and `skill_catalog` paths now require readable nonempty directories in scope. Agent directories need a matching top-level file and rules need a Markdown file in the tree. Fix spelling, remove an unnecessary setting, adjust exclusions or authorize a trusted shared directory with `--allow-root`. A failed input produces `CONFIG_INPUT`, `complete: false` and exit 2. A missing catalog does not generate a missing reference for every skill.
+
+The `discovery` array counts instruction rows and parsed agents by selected profile. With an explicit root, positional paths narrow discovery and set `partial` unless they include the root itself. An input outside this selection is skipped. Agent commands skip rule configuration. Codex-only scans skip Claude agent, catalog and rule settings.
+
+## Auditing coverage
+
+Run `ai-instruction-checker check . --config instruction-checker.toml --coverage --format json` or use `scan_with_coverage(options, true)` in Rust. Each coverage row includes the rule path, zero-based pattern index, literal pattern, checkout match, matching examples and match against `--path`. A missed pattern can coexist with another matching pattern. Only a miss across the entire rule produces `UNMATCHED_FILTER`. The report allows 8,192 patterns and charges example matches to the processed byte limit. Work exhaustion returns exit 2.
+
+The declarations array identifies the exact configured agent and model or tool that accounted for a match. Runtime availability remains unverified. Only a complete, full scan without exclusions can report unused entries in the selected profiles. Unused suppression indexes are zero-based and require both profiles and instruction scanning. Empty coverage and declaration arrays are omitted.
+
+Add optional contracts to the TOML file. The examples below assume the project contains the named rule, role document and agents.
+
+```toml
+[[filter_expectations]]
+rule = "rules/mobile.md"
+path = "mobile/App.swift"
+matches = true
+
+[[filter_expectations]]
+rule = "rules/mobile.md"
+path = "docs/README.md"
+matches = false
+
+[[role_pairs]]
+codex = "reviewer"
+claude = "reviewer"
+role = "agents/reviewer.md"
+```
+
+On a full Claude instruction scan a failed expectation produces a warning. Use `--fail-on warning` in CI. Expectations use literal project-relative virtual paths and never activate instructions or create files. Full scans of both agent profiles check only listed pairs. Each requires both names and a resolved Codex role link to the expected document after aliases. Multiple pairs can share a document. Omit unpaired agents. These checks do not compare prompts, permissions or skill contents.

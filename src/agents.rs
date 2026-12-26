@@ -178,6 +178,7 @@ impl Scan {
                                 .and_then(|name| self.config.codex_models.get(name))
                                 .is_some_and(|expected| expected == id) =>
                     {
+                        self.record_declaration("codex_models", v["name"].as_str().unwrap(), id);
                         None
                     }
                     _ => Some("UNVERIFIED"),
@@ -269,17 +270,30 @@ impl Scan {
             .into_iter()
             .collect();
         const KNOWN: &str = "Read Glob Grep Bash Edit Write Agent Task WebSearch WebFetch Skill NotebookEdit TodoWrite AskUserQuestion";
-        let known = |tool: &str| {
+        let mut known = |tool: &str| {
+            if !self.step() {
+                return false;
+            }
             let name = tool.split('(').next().unwrap();
-            KNOWN.split_whitespace().any(|n| name == n)
-                || v["name"]
-                    .as_str()
-                    .and_then(|agent| self.config.claude_tools.get(agent))
+            if KNOWN.split_whitespace().any(|n| name == n) {
+                return true;
+            }
+            if let Some(agent) = v["name"].as_str()
+                && self
+                    .config
+                    .claude_tools
+                    .get(agent)
                     .is_some_and(|tools| tools.contains(tool))
+            {
+                self.record_declaration("claude_tools", agent, tool);
+                return true;
+            }
+            false
         };
-        let unknown_deny = deny.iter().any(|tool| !known(tool));
+        // Check all tools even after a miss so the audit records later matches.
+        let unknown_deny = deny.iter().filter(|tool| !known(tool)).count() > 0;
         let tools = list(&v["tools"]).unwrap_or_default();
-        let unknown = tools.iter().any(|tool| !known(tool));
+        let unknown = tools.iter().filter(|tool| !known(tool)).count() > 0;
         if unknown_deny {
             self.finding(
                 "UNVERIFIED",
@@ -356,13 +370,7 @@ impl Scan {
                     },
                 );
                 let role = value.contains("agent-instructions/");
-                if value.starts_with("@skills/")
-                    && !self
-                        .config
-                        .skill_catalog
-                        .as_ref()
-                        .is_some_and(|d| self.root.join(d).is_dir())
-                {
+                if value.starts_with("@skills/") && self.config.skill_catalog.is_none() {
                     continue;
                 }
                 match self.safe(&path) {

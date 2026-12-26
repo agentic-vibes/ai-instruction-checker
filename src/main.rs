@@ -25,6 +25,9 @@ struct Cli {
     /// Estimate tokens from included bytes (four bytes per token).
     #[arg(long, global = true)]
     estimate_tokens: bool,
+    /// Explain each path pattern and project declaration, including unused entries on full scans.
+    #[arg(long, global = true)]
+    coverage: bool,
     #[arg(long,global=true,default_value="all",value_parser=["all","codex","claude-code"])]
     profile: String,
     #[arg(long,global=true,default_value="error",value_parser=["info","warning","error"])]
@@ -127,17 +130,20 @@ fn run(out: &mut impl Write) -> io::Result<ExitCode> {
             ".".into()
         }
     });
-    let mut report = match scan(Options {
-        root,
-        cwd: c.cwd,
-        target: c.path,
-        paths,
-        config: c.config,
-        allow: c.allow_root,
-        user: c.user_root,
-        profile: c.profile,
-        agents_only,
-    }) {
+    let mut report = match scan_with_coverage(
+        Options {
+            root,
+            cwd: c.cwd,
+            target: c.path,
+            paths,
+            config: c.config,
+            allow: c.allow_root,
+            user: c.user_root,
+            profile: c.profile,
+            agents_only,
+        },
+        c.coverage,
+    ) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
@@ -167,7 +173,7 @@ fn run(out: &mut impl Write) -> io::Result<ExitCode> {
             for f in &report.findings {
                 writeln!(
                     out,
-                    "::{} file={},line={}::{} {}",
+                    "::{} file={},line={}::{} {} {}",
                     match f.severity {
                         "info" => "notice",
                         "warning" => "warning",
@@ -176,6 +182,7 @@ fn run(out: &mut impl Write) -> io::Result<ExitCode> {
                     escape(&f.path),
                     f.line,
                     f.rule,
+                    escape(&f.detail),
                     f.remediation
                 )?
             }
@@ -189,6 +196,30 @@ fn run(out: &mut impl Write) -> io::Result<ExitCode> {
                 report.complete,
                 report.agents.len()
             )?;
+            for d in report.discovery {
+                writeln!(
+                    out,
+                    "{} partial={} instructions={} agents={}",
+                    d.profile, d.partial, d.instructions, d.agents
+                )?;
+            }
+            for p in report.coverage {
+                writeln!(
+                    out,
+                    "{} paths[{}] {:?} checkout={} examples={:?} target={}",
+                    p.rule, p.index, p.pattern, p.checkout, p.examples, p.target
+                )?;
+            }
+            for d in report.declarations {
+                writeln!(
+                    out,
+                    "{}.{:?} {:?} used={} runtime unverified",
+                    d.key, d.agent, d.identifier, d.used
+                )?;
+            }
+            if let Some(unused) = report.unused_suppressions {
+                writeln!(out, "unused suppressions {unused:?}")?;
+            }
             for i in report.instructions {
                 writeln!(
                     out,
