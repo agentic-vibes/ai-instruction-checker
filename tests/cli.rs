@@ -124,6 +124,48 @@ fn filters_and_aliases() {
     ));
 }
 #[test]
+fn filters_visit_only_files_below_their_literal_prefix() {
+    let d = tempdir().unwrap();
+    let r = &d.path().join("root[x]");
+    for i in 0..2_000 {
+        put(r, &format!("src/{i}.rs"), "");
+    }
+    // Neighbors that sort around `lib/` but lie outside it.
+    put(r, "lib-old/a.rs", "");
+    put(r, "lib.rs", "");
+    let rule = |paths: &str| format!("---\npaths:\n{paths}---\nx");
+    // Scanning every file for each pattern would need 240,000 steps.
+    let absent: String = (0..120).map(|i| format!("  - lib{i}/**\n")).collect();
+    put(r, ".claude/rules/absent.md", rule(&absent));
+    put(r, ".claude/rules/neighbor.md", rule("  - lib/**\n"));
+    let args = ["check", "--profile", "claude-code"];
+    let v = run(r, &args, 0);
+    assert_eq!(v["complete"], true);
+    let unmatched = |v: &Value| {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["rule"] == "UNMATCHED_FILTER")
+            .count()
+    };
+    assert_eq!(unmatched(&v), 2);
+    for pattern in [
+        "lib.rs",
+        "./src/7.rs",
+        "sr[c]/**",
+        "{src,lib}/1.rs",
+        "**/1.rs",
+    ] {
+        put(
+            r,
+            ".claude/rules/neighbor.md",
+            rule(&format!("  - '{pattern}'\n")),
+        );
+        assert_eq!(unmatched(&run(r, &args, 0)), 1, "{pattern}");
+    }
+}
+#[test]
 fn imports() {
     let d = tempdir().unwrap();
     let r = d.path();
