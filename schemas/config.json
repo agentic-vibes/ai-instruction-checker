@@ -52,6 +52,7 @@
       }
     },
     "project_doc_fallback_filenames": {
+      "maxItems": 64,
       "type": "array",
       "items": {
         "type": "string"

@@ -117,6 +117,8 @@ pub struct Selection {
     pub reason: &'static str,
     pub bytes: usize,
     pub included: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_tokens: Option<usize>,
 }
 #[derive(Serialize)]
 pub struct Agent {
@@ -207,6 +209,7 @@ impl Scan {
             reason,
             bytes,
             included,
+            estimated_tokens: None,
         })
     }
 }

@@ -18,6 +18,9 @@ struct Cli {
     allow_root: Vec<PathBuf>,
     #[arg(long, global = true)]
     user_root: Option<PathBuf>,
+    /// Estimate tokens from included bytes (four bytes per token).
+    #[arg(long, global = true)]
+    estimate_tokens: bool,
     #[arg(long,global=true,default_value="all",value_parser=["all","codex","claude-code"])]
     profile: String,
     #[arg(long,global=true,default_value="error",value_parser=["info","warning","error"])]
@@ -112,6 +115,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if c.estimate_tokens {
+        for row in &mut report.instructions {
+            row.estimated_tokens = Some(row.included.div_ceil(4));
+        }
+    }
     let failed = report.findings.iter().any(|f| {
         f.severity == "error"
             || c.fail_on == "info"
@@ -152,8 +160,19 @@ fn main() -> ExitCode {
             );
             for i in report.instructions {
                 println!(
-                    "{} {} {} {} -> {} ({}/{}) {}",
-                    i.order, i.profile, i.status, i.path, i.origin, i.included, i.bytes, i.reason
+                    "{} {} {} {} -> {} scope={} ({}/{}) {}{}",
+                    i.order,
+                    i.profile,
+                    i.status,
+                    i.path,
+                    i.origin,
+                    i.scope,
+                    i.included,
+                    i.bytes,
+                    i.reason,
+                    i.estimated_tokens
+                        .map(|n| format!(" ~{n} tokens"))
+                        .unwrap_or_default()
                 )
             }
             for a in report.agents {
@@ -173,6 +192,6 @@ fn main() -> ExitCode {
     ExitCode::from(if !report.complete {
         2
     } else {
-        u8::from(failed && !list)
+        u8::from(failed)
     })
 }

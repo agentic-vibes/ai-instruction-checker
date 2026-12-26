@@ -42,6 +42,8 @@ impl Scan {
             .to_owned();
         let mut names = vec!["AGENTS.override.md".to_string(), "AGENTS.md".into()];
         names.extend(self.config.project_doc_fallback_filenames.clone());
+        let mut unique = BTreeSet::new();
+        names.retain(|name| unique.insert(name.clone()));
         let mut budget = self.config.project_doc_max_bytes.unwrap_or(32768);
         let mut context = Context::default();
         let mut dirs = self.dirs.clone();
@@ -54,6 +56,9 @@ impl Scan {
             let global = self.user.as_ref() == Some(&d);
             let mut winner: Option<PathBuf> = None;
             for name in &names {
+                if names.len() > 2 && !self.step() {
+                    return;
+                }
                 let p = d.join(name);
                 if !self.files.contains(&p) && !(global && p.exists()) {
                     continue;
@@ -84,10 +89,17 @@ impl Scan {
                             count,
                         )
                     } else {
-                        self.quality(&p, &text, &mut context);
+                        let first = context
+                            .seen
+                            .insert(p.canonicalize().unwrap_or_else(|_| p.clone()));
+                        if first {
+                            self.quality(&p, &text, &mut context);
+                        }
                         (
                             "initial",
-                            if global {
+                            if !first {
+                                "startup chain repeats a cached target"
+                            } else if global {
                                 "explicit user directory"
                             } else {
                                 "startup chain"
@@ -125,7 +137,15 @@ impl Scan {
         if let Some(first) = ctx.content.insert(t.clone(), self.label(p)) {
             self.finding("DUPLICATE_CONTENT", p, 1, "", vec![first])
         }
+        let mut fence = false;
         for (i, line) in t.lines().enumerate() {
+            if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+                fence = !fence;
+                continue;
+            }
+            if fence {
+                continue;
+            }
             let line = line.trim().trim_start_matches("- ");
             let (negative, key) = if let Some(s) = line.strip_prefix("Always ") {
                 (false, s)
@@ -146,7 +166,7 @@ impl Scan {
                     "CONFLICT",
                     p,
                     i + 1,
-                    "same directory, later directive",
+                    "same directory, later directive in scan order, runtime precedence unverified",
                     vec![location],
                 )
             }
@@ -189,8 +209,17 @@ impl Scan {
             }
         }
         for p in &self.files {
-            if p.starts_with(&rules) && p.extension().is_some_and(|e| e == "md") {
+            if p.extension().is_none_or(|e| e != "md") {
+                continue;
+            }
+            if p.starts_with(&rules) {
                 items.push((self.root.clone(), p.clone(), false, true))
+            } else if self.config.rules.is_none()
+                && let Some(base) = p.ancestors().skip(1).find(|a| a.ends_with(".claude/rules"))
+                && let Some(dir) = base.ancestors().nth(2)
+                && dir.starts_with(&self.root)
+            {
+                items.push((dir.into(), p.clone(), false, true))
             }
         }
         items.sort_by(|a, b| a.0.cmp(&b.0));
@@ -198,7 +227,16 @@ impl Scan {
             let (status, reason) = if mode == "managed-only" || is_agent && !agents {
                 ("excluded", "instructionFiles setting")
             } else if rule {
-                self.filter(&p)
+                match self.filter(&p, &dir) {
+                    ("initial", _) if !self.cwd.starts_with(&dir) => {
+                        if self.target.as_ref().is_some_and(|t| t.starts_with(&dir)) {
+                            ("matched", "nested rule")
+                        } else {
+                            ("conditional", "nested rule")
+                        }
+                    }
+                    result => result,
+                }
             } else if self.cwd.starts_with(&dir) {
                 ("initial", "ancestor")
             } else if self.target.as_ref().is_some_and(|t| t.starts_with(&dir)) {
@@ -209,7 +247,7 @@ impl Scan {
             self.visit(&p, status, reason, &mut ctx)
         }
     }
-    fn filter(&mut self, p: &Path) -> (&'static str, &'static str) {
+    fn filter(&mut self, p: &Path, base: &Path) -> (&'static str, &'static str) {
         let Some(t) = self.load(p) else {
             return ("skipped", "unreadable");
         };
@@ -231,10 +269,13 @@ impl Scan {
         let mut example = false;
         if let Some(list) = paths.as_array().filter(|l| !l.is_empty()) {
             for v in list {
+                if !self.step() {
+                    return ("skipped", "work limit");
+                }
                 let Some(g) = v
                     .as_str()
-                    .filter(|s| !s.is_empty() && local(Path::new(s)) && s.len() < 1024)
-                    .map(|s| self.label(&self.mapped(s, &self.root)))
+                    .filter(|s| !s.trim().is_empty() && local(Path::new(s)) && s.len() < 1024)
+                    .map(|s| self.label(&self.mapped(s, base)))
                     .and_then(|s| GlobBuilder::new(&s).literal_separator(true).build().ok())
                 else {
                     return self.bad_filter(p);
@@ -380,7 +421,9 @@ impl Scan {
                         }
                         continue;
                     }
-                    if dest.symlink_metadata().is_err() {
+                    if !self.in_scope(&dest) {
+                        self.finding("OUT_OF_SCOPE", p, i + 1, "local import", vec![])
+                    } else if dest.symlink_metadata().is_err() {
                         self.finding("IMPORT_MISSING", p, i + 1, "local import", vec![])
                     } else if let Ok(actual) = self.safe(&dest)
                         && ctx.stack.contains(&actual)

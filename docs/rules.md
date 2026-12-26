@@ -1,6 +1,6 @@
-# Rule catalog for 0.1.0-beta.5
+# Rule catalog for 0.1.0
 
-The reference profiles use installed version identifiers Codex 0.180.0-alpha.5.1 and Claude Code 2.1.352. Documentation reviewed on 2026-12-26. These are static approximations. Live client loading traces have not been compared.
+The reference profiles use Codex 0.180.0-alpha.5.1 and Claude Code 2.1.352. Documentation reviewed on 2026-12-26. See the [client comparison](#client-comparison) for the limits of these static profiles.
 
 Sources include [Codex project instructions](https://developers.openai.com/codex/guides/agents-md/), [Codex subagents](https://developers.openai.com/codex/subagents/), [Claude memory](https://code.claude.com/docs/en/memory) and [Claude subagents](https://code.claude.com/docs/en/sub-agents). Resource limits, duplicate detection and role advice are checker policies. Use `rules list` for severity and remediation.
 
@@ -31,3 +31,16 @@ Sources include [Codex project instructions](https://developers.openai.com/codex
 | BROAD_ACCESS | Both | Unrestricted sandbox or bypassed permissions |
 | ROLE_OVERLAP | Both | Two descriptions match exactly |
 | HANDOFF | Claude | Explicit delegation without the word handoff |
+
+## Client comparison
+
+On 2026-12-26 we compared `codex debug prompt-input` with `ai-instruction-checker explain --profile codex` using an isolated CODEX_HOME, an empty .git directory and distinct fixture markers. Run the client from each startup directory and pass that directory as `--cwd` to the checker from the project root. Use synthetic files only, since the client prints prompt contents.
+
+| Fixture | Observed Codex markers and checker result |
+| --- | --- |
+| AGENTS.md at root, both AGENTS files under src, start at root | Only the root marker. The checker also lists both excluded paths. |
+| Same tree, start in src | Root then src/AGENTS.override.md. The checker reports the regular file as shadowed. |
+| A nested AGENTS.md symlink to the root file, start there | Two occurrences. The checker caches one origin and counts both startup positions. |
+| Root marker ROOT_FIXTURE with project_doc_max_bytes set to 5 | ROOT_ in the client. The checker reports five included bytes and omits the text. |
+
+Claude Code 2.1.352 exposes memory inspection through interactive session commands. We found no equivalent offline prompt dump in its CLI help. Claude results are tested against documented behavior and offline fixtures only. The checker evaluates the requested target in isolation. It cannot observe prior file opens, trust dialogs, managed settings or plugin state. It requires a nonempty agent prompt as a project quality check even where a client permits an empty one.

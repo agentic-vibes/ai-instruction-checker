@@ -10,7 +10,7 @@ Building from source requires a current stable Rust toolchain with Cargo.
 
 ## Installation
 
-Download a binary and its matching `.sha256` file from the [beta release](https://github.com/agentic-vibes/ai-instruction-checker/releases/tag/0.1.0-beta.5). Verify the SHA-256 digest before running it. On macOS and Linux, make the binary executable and place it on your PATH as `ai-instruction-checker`. On Windows use `ai-instruction-checker.exe`.
+Download a binary and its matching `.sha256` file from [GitHub Releases](https://github.com/agentic-vibes/ai-instruction-checker/releases). Verify the SHA-256 digest before running it. On macOS and Linux, make the binary executable and place it on your PATH as `ai-instruction-checker`. On Windows use `ai-instruction-checker.exe`.
 
 To install from this checkout, use Cargo.
 
@@ -36,11 +36,11 @@ ai-instruction-checker rules list
 ai-instruction-checker rules explain CODEX_SHADOWED
 ```
 
-The Codex example starts a session in an existing `src` directory. Change `--cwd` to `.` to compare the startup chain while keeping the same target.
+The Codex example models a session in an existing `src` directory. Change `--cwd` to `.` to compare the startup chain while keeping the same target. Add `--estimate-tokens` for a rough estimate of included text.
 
 ## Documentation
 
-The [beta rule catalog](docs/rules.md) lists the evidence for each finding. See the [report schema](schemas/report.json) for the JSON structure. For Rust integrations, use [scan and Options](src/lib.rs).
+The [rule catalog](docs/rules.md) lists the evidence for each finding and the client versions checked. See the [report schema](schemas/report.json) for the JSON structure. For Rust integrations, use [scan and Options](src/lib.rs).
 
 ## Testing
 
@@ -56,7 +56,7 @@ The last command copies the native binary to `target/dist` and writes its SHA-25
 
 ## Changelog
 
-See the [changelog](CHANGELOG.md) for the current beta.
+See the [changelog](CHANGELOG.md) for release history.
 
 ## License
 

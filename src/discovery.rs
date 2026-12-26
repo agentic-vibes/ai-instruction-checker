@@ -28,7 +28,7 @@ impl Scan {
         if !cwd.starts_with(&root)
             || o.target
                 .as_ref()
-                .is_some_and(|p| !local(p) && !p.starts_with(&root))
+                .is_some_and(|p| !local(p.strip_prefix(&root).unwrap_or(p)))
         {
             return Err("invalid cwd or target");
         }
@@ -52,14 +52,16 @@ impl Scan {
         } else {
             Config::default()
         };
-        if config.suppress.iter().any(|s| {
-            s.reason.trim().is_empty()
-                || s.path.is_empty()
-                || !RULES.iter().any(|r| r.0 == s.rule && r.1 != "incomplete")
-        }) || config
-            .project_doc_fallback_filenames
-            .iter()
-            .any(|n| !local(Path::new(n)) || Path::new(n).components().count() != 1)
+        if config.project_doc_fallback_filenames.len() > 64
+            || config.suppress.iter().any(|s| {
+                s.reason.trim().is_empty()
+                    || s.path.is_empty()
+                    || !RULES.iter().any(|r| r.0 == s.rule && r.1 != "incomplete")
+            })
+            || config
+                .project_doc_fallback_filenames
+                .iter()
+                .any(|n| !local(Path::new(n)) || Path::new(n).components().count() != 1)
             || config.instruction_files.as_deref().is_some_and(|m| {
                 !matches!(
                     m,
@@ -113,39 +115,96 @@ impl Scan {
         }
         let base = s.root.clone();
         let excluded = s.config.exclude.clone();
+        let mut linked = Vec::new();
+        let rule_dir = s
+            .root
+            .join(s.config.rules.as_deref().unwrap_or(".claude/rules"));
         for start in starts {
+            if !local(start.strip_prefix(&s.root).unwrap_or(&start)) {
+                return Err("invalid input path");
+            }
             let path = s.root.join(start);
             let real = path.canonicalize().map_err(|_| "invalid input path")?;
             if !real.starts_with(&s.root) {
                 return Err("input outside root");
             }
-            for entry in WalkDir::new(&path)
-                .follow_root_links(false)
+            linked.push((path, 0));
+        }
+        // Check each link before traversing its target. Keep the logical path for reporting.
+        while let Some((path, depth)) = linked.pop() {
+            if !s.step() {
+                break;
+            }
+            let real = match s.safe(&path) {
+                Ok(real) => real,
+                Err(id) => {
+                    s.finding(id, &path, 1, "linked entry", vec![]);
+                    continue;
+                }
+            };
+            if depth >= 8
+                || depth > 0
+                    && path
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|a| a.starts_with(&s.root))
+                        .any(|a| a.canonicalize().ok().as_ref() == Some(&real))
+            {
+                s.finding(
+                    "SCAN_LIMIT",
+                    &path,
+                    1,
+                    "directory link cycle or depth",
+                    vec![],
+                );
+                continue;
+            }
+            let logical = |e: &walkdir::DirEntry| {
+                if e.depth() == 0 {
+                    path.clone()
+                } else {
+                    path.join(e.path().strip_prefix(&real).unwrap())
+                }
+            };
+            for entry in WalkDir::new(&real)
+                .sort_by_file_name()
                 .into_iter()
                 .filter_entry(|e| {
+                    let p = logical(e);
                     !matches!(
-                        e.file_name().to_str(),
+                        p.file_name().and_then(|n| n.to_str()),
                         Some(".git" | "target" | "node_modules" | "vendor" | ".code-review-graph")
-                    ) && !excluded.iter().any(|p| e.path().starts_with(base.join(p)))
+                    ) && !excluded.iter().any(|d| p.starts_with(base.join(d)))
                 })
             {
                 if !s.step() {
                     break;
                 }
-                let Ok(e) = entry else {
-                    s.finding("UNREADABLE", &path, 1, "directory", vec![]);
+                let Ok(entry) = entry else {
+                    s.finding("UNREADABLE", &path, 1, "linked directory", vec![]);
                     continue;
                 };
-                let p = e.path();
-                if e.depth() > 96 || p.to_str().is_none() {
-                    s.finding("SCAN_LIMIT", p, 1, "depth or path encoding", vec![]);
+                let p = logical(&entry);
+                if p.components().count() > base.components().count() + 96 || p.to_str().is_none() {
+                    s.finding("SCAN_LIMIT", &p, 1, "depth or path encoding", vec![]);
                     break;
                 }
-                if e.file_type().is_dir() {
-                    s.dirs.insert(p.into());
+                if entry.file_type().is_dir() {
+                    s.dirs.insert(p);
+                } else if entry.file_type().is_symlink()
+                    && (p.ancestors().any(|a| a.ends_with(".claude/rules"))
+                        || p.starts_with(&rule_dir)
+                        || p.ends_with(".claude")
+                        || p.ends_with(".codex/agents")
+                        || p.ends_with(".claude/agents"))
+                {
+                    linked.push((p, depth + 1))
                 } else {
-                    s.files.insert(p.into());
                     s.dirs.insert(p.parent().unwrap().into());
+                    if p.ends_with(".claude/CLAUDE.md") {
+                        s.dirs.insert(p.ancestors().nth(2).unwrap().into());
+                    }
+                    s.files.insert(p);
                 }
             }
         }
@@ -184,7 +243,25 @@ impl Scan {
         }
         true
     }
+    pub(super) fn in_scope(&self, p: &Path) -> bool {
+        let mut normalized = PathBuf::new();
+        for component in p.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    if !normalized.pop() {
+                        return false;
+                    }
+                }
+                std::path::Component::CurDir => {}
+                other => normalized.push(other),
+            }
+        }
+        normalized.starts_with(&self.root) || self.allowed.iter().any(|a| normalized.starts_with(a))
+    }
     pub(super) fn safe(&self, p: &Path) -> Result<PathBuf, &'static str> {
+        if !self.in_scope(p) {
+            return Err("OUT_OF_SCOPE");
+        }
         let real = p.canonicalize().map_err(|_| "UNREADABLE")?;
         if real.starts_with(&self.root) || self.allowed.iter().any(|a| real.starts_with(a)) {
             Ok(real)
@@ -193,7 +270,12 @@ impl Scan {
         }
     }
     pub(super) fn load(&mut self, p: &Path) -> Option<Arc<str>> {
-        if !self.step() {
+        if !self.step() || self.report.findings.len() > 4096 {
+            return None;
+        }
+        if self.report.instructions.len() >= 8192 {
+            self.finding("SCAN_LIMIT", p, 1, "instruction rows", vec![]);
+            self.work = 0;
             return None;
         }
         let result = self.safe(p).and_then(|real| {

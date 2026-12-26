@@ -1,4 +1,4 @@
-# Using the beta
+# Using AI Instruction Checker
 
 All paths resolve against the scan root. A single directory passed to `check` sets the root unless `--root` is explicit. With an explicit root, positional paths narrow discovery. Use the full root for checkout-wide filter matching.
 
@@ -53,7 +53,7 @@ The catalogs recognize exact declarations for that agent only. They neither gran
 
 Use `--format text`, `json`, `agent-json` or `github`. Compact JSON retains findings and omits the inventory except on agent listing. GitHub output contains workflow annotations. The default failure threshold is error. Use `--fail-on warning` or `--fail-on info` to lower it.
 
-- Exit 0 means no unsuppressed finding reached the threshold. Agent listing returns 0 for any complete scan.
+- Exit 0 means no unsuppressed finding reached the threshold. This includes agent listing.
 - Exit 1 means a finding reached the threshold.
 - Exit 2 means invalid input or incomplete scanning. Suppressions cannot hide incomplete scans.
 
@@ -61,6 +61,14 @@ Instruction rows give the logical path, canonical origin, directory, traversal o
 
 ## Limits
 
-Discovery skips .git, target, node_modules, vendor and .code-review-graph. The scanner resolves file symlinks and does not descend into directory symlinks. Use a stable checkout while scanning. It limits discovery depth to 96, imports to five levels, delegation depth to 128, unique reads to 4,096 files, each file to 1 MiB, total unique content to 32 MiB and processed content to 96 MiB. Discovery, reads and matching share a 200,000 step budget. Configuration is limited to 64 KiB.
+Discovery skips .git, target, node_modules, vendor and .code-review-graph. The scanner resolves file symlinks. It follows authorized directory links at explicit inputs, .claude, conventional agent directories and within rule trees, up to seven linked levels. Other directory links are skipped. Use a stable checkout while scanning. It limits discovery depth to 96, imports to five levels, delegation depth to 128, unique reads to 4,096 files, each file to 1 MiB, total unique content to 32 MiB and processed content to 96 MiB. Discovery, reads and matching share a 200,000 step budget. Configuration is limited to 64 KiB and 64 fallback names. Reports allow 8,192 instruction rows and 4,096 findings plus a limit diagnostic.
 
-This beta models conventional project layouts. It does not evaluate plugins, trust decisions, hooks, remote sources, arbitrary Markdown syntax or shell expressions. Claude filters use relative globset patterns. Import recognition covers simple whitespace-delimited @paths outside common code spans and fences. Role links use the Codex agent-instructions convention. Tool delegation checks use explicit Claude Agent or Task lists. Model and tool availability can vary. The scanner cannot establish runtime permissions, actual compliance, or semantic consistency. Skill content and scripts belong to [Skill Checker](https://github.com/agentic-vibes/skill-checker).
+The checker models conventional project layouts. It does not evaluate plugins, trust decisions, hooks, remote sources, arbitrary Markdown syntax or shell expressions. Claude filters use relative globset patterns. Import recognition covers simple whitespace-delimited @paths outside common code spans and fences. Role links use the Codex agent-instructions convention. Tool delegation checks use explicit Claude Agent or Task lists. Model and tool availability can vary. The scanner cannot establish runtime permissions, actual compliance, or semantic consistency. Skill content and scripts belong to [Skill Checker](https://github.com/agentic-vibes/skill-checker).
+
+## Interpreting scope
+
+Use `--estimate-tokens` in text or full JSON output to estimate each row from included UTF-8 bytes divided by four, rounded up. Excluded rows contribute zero. This heuristic does not run a model tokenizer. See the [client comparison](rules.md#client-comparison) for observed differences.
+
+Codex starts at the nearest Git root within the scan or at the working directory if it finds none. The default project budget is 32,768 bytes. A separate user directory does not consume that budget. Claude Code uses `claude-md-or-agents-md` by default. Choose `claude-md`, `claude-md-and-agents-md` or `managed-only` to model a different setting. Nested Claude rules use paths relative to the directory containing their .claude folder. Configuring a custom rules directory replaces the conventional tree and uses the scan root as its base.
+
+Conflict warnings compare literal Always and Never directives in the same directory outside common fenced examples. The later occurrence points to the earlier one. Nested directories have separate scopes. The checker cannot determine how a model would resolve a contradiction.

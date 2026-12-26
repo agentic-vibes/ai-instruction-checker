@@ -2,13 +2,14 @@ use super::*;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
-type Graph = BTreeMap<String, (PathBuf, Vec<String>)>;
+type Graph = BTreeMap<String, (PathBuf, usize, Vec<String>)>;
 
 fn list(v: &Value) -> Option<Vec<String>> {
     match v {
         Value::Null => Some(vec![]),
         Value::String(s) => {
             let mut depth = 0;
+            let mut valid = true;
             let parts = s
                 .split(|c| match c {
                     '(' => {
@@ -17,6 +18,7 @@ fn list(v: &Value) -> Option<Vec<String>> {
                     }
                     ')' => {
                         depth -= 1;
+                        valid &= depth >= 0;
                         false
                     }
                     ',' => depth == 0,
@@ -24,7 +26,7 @@ fn list(v: &Value) -> Option<Vec<String>> {
                 })
                 .map(|s| s.trim().to_owned())
                 .collect();
-            (depth == 0).then_some(parts)
+            (valid && depth == 0).then_some(parts)
         }
         Value::Array(a) => a.iter().map(|x| x.as_str().map(String::from)).collect(),
         _ => None,
@@ -33,7 +35,11 @@ fn list(v: &Value) -> Option<Vec<String>> {
 }
 fn line(text: &str, k: &str) -> usize {
     text.lines()
-        .position(|l| l.trim_start().starts_with(k))
+        .position(|l| {
+            l.trim_start()
+                .strip_prefix(k)
+                .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
+        })
         .map_or(1, |i| i + 1)
 }
 impl Scan {
@@ -111,6 +117,7 @@ impl Scan {
             }
             let fields = if codex {
                 &[
+                    ("model_verbosity", "low medium high"),
                     (
                         "sandbox_mode",
                         "read-only workspace-write danger-full-access",
@@ -122,6 +129,8 @@ impl Scan {
                 ][..]
             } else {
                 &[
+                    ("memory", "user project local"),
+                    ("isolation", "worktree"),
                     ("effort", "low medium high xhigh max"),
                     (
                         "permissionMode",
@@ -138,10 +147,30 @@ impl Scan {
                     self.finding("AGENT_FIELD", &p, line(&t, key), key, vec![])
                 }
             }
+            for (key, value) in v.as_object().unwrap() {
+                let valid = match (codex, key.as_str()) {
+                    (true, "nickname_candidates") => value.as_array().is_some_and(|a| {
+                        a.iter()
+                            .all(|n| n.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    }),
+                    (true, "sandbox_workspace_write") | (false, "hooks") => value.is_object(),
+                    (false, "maxTurns") => value.as_u64().is_some_and(|n| n > 0),
+                    (false, "background" | "omitClaudeMd") => value.is_boolean(),
+                    (false, "initialPrompt") => value.is_string(),
+                    (false, "mcpServers") => value
+                        .as_array()
+                        .is_some_and(|a| a.iter().all(|n| n.is_string() || n.is_object())),
+                    _ => true,
+                };
+                if !valid {
+                    self.finding("AGENT_FIELD", &p, line(&t, key), key, vec![])
+                }
+            }
             if let Some(model) = v.get("model") {
                 let rule = match model.as_str() {
                     Some("sonnet" | "opus" | "haiku" | "inherit") if !codex => None,
-                    None | Some("") => Some("AGENT_FIELD"),
+                    None => Some("AGENT_FIELD"),
+                    Some(id) if id.trim().is_empty() => Some("AGENT_FIELD"),
                     Some(id)
                         if codex
                             && v["name"]
@@ -160,21 +189,40 @@ impl Scan {
             if v["permissionMode"] == "bypassPermissions"
                 || v["sandbox_mode"] == "danger-full-access"
             {
-                self.finding("BROAD_ACCESS", &p, 1, "permissions", vec![])
+                self.finding(
+                    "BROAD_ACCESS",
+                    &p,
+                    line(
+                        &t,
+                        if codex {
+                            "sandbox_mode"
+                        } else {
+                            "permissionMode"
+                        },
+                    ),
+                    "permissions",
+                    vec![],
+                )
             }
             let edges = if codex {
                 vec![]
             } else {
                 self.tools(&p, &v, &t)
             };
+            let tools_line = line(&t, "tools");
             if !edges.is_empty() && !prompt.to_lowercase().contains("handoff") {
-                self.finding("HANDOFF", &p, 1, "", vec![])
+                self.finding("HANDOFF", &p, tools_line, "", vec![])
             }
-            let roles = self.references(&p, &prompt);
+            let start = if codex {
+                line(&t, "developer_instructions")
+            } else {
+                t[..t.len() - prompt.len()].lines().count() + 1
+            };
+            let roles = self.references(&p, &prompt, start);
             let Some(name) = v["name"].as_str().filter(|s| !s.trim().is_empty()) else {
                 continue;
             };
-            if let Some((first, _)) = graph.get(name) {
+            if let Some((first, ..)) = graph.get(name) {
                 self.finding(
                     "AGENT_DUPLICATE",
                     &p,
@@ -183,7 +231,7 @@ impl Scan {
                     vec![self.label(first)],
                 )
             } else {
-                graph.insert(name.into(), (p.clone(), edges));
+                graph.insert(name.into(), (p.clone(), tools_line, edges));
             }
             if let Some(desc) = v["description"].as_str()
                 && let Some(first) = descriptions.insert(desc.to_owned(), self.label(&p))
@@ -220,14 +268,35 @@ impl Scan {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let mut unknown = false;
-        for tool in list(&v["tools"]).unwrap_or_default() {
+        const KNOWN: &str = "Read Glob Grep Bash Edit Write Agent Task WebSearch WebFetch Skill NotebookEdit TodoWrite AskUserQuestion";
+        let known = |tool: &str| {
+            let name = tool.split('(').next().unwrap();
+            KNOWN.split_whitespace().any(|n| name == n)
+                || v["name"]
+                    .as_str()
+                    .and_then(|agent| self.config.claude_tools.get(agent))
+                    .is_some_and(|tools| tools.contains(tool))
+        };
+        let unknown_deny = deny.iter().any(|tool| !known(tool));
+        let tools = list(&v["tools"]).unwrap_or_default();
+        let unknown = tools.iter().any(|tool| !known(tool));
+        if unknown_deny {
+            self.finding(
+                "UNVERIFIED",
+                p,
+                line(t, "disallowedTools"),
+                "disallowedTools",
+                vec![],
+            )
+        }
+        let tools_line = line(t, "tools");
+        for tool in tools {
             let name = tool.split('(').next().unwrap();
             if !self.step() {
                 break;
             }
             if deny.contains(&tool) || deny.contains(name) {
-                self.finding("TOOL_CONFLICT", p, line(t, "tools"), "tools", vec![])
+                self.finding("TOOL_CONFLICT", p, tools_line, "tools", vec![])
             }
             if matches!(name, "Agent" | "Task")
                 && let Some(targets) = tool
@@ -235,15 +304,11 @@ impl Scan {
                     .and_then(|s| s.strip_prefix('('))
                     .and_then(|s| s.strip_suffix(')'))
             {
-                edges.extend(targets.split(',').map(|s| s.trim().to_string()))
-            }
-            const KNOWN: &str = "Read Glob Grep Bash Edit Write Agent Task WebSearch WebFetch Skill NotebookEdit TodoWrite AskUserQuestion";
-            let declared = v["name"]
-                .as_str()
-                .and_then(|agent| self.config.claude_tools.get(agent))
-                .is_some_and(|tools| tools.contains(&tool));
-            if !KNOWN.split_whitespace().any(|n| name == n) && !declared {
-                unknown = true
+                if targets.split(',').any(|s| s.trim().is_empty()) {
+                    self.finding("AGENT_FIELD", p, tools_line, "tools", vec![])
+                } else {
+                    edges.extend(targets.split(',').map(|s| s.trim().to_string()))
+                }
             }
         }
         if unknown {
@@ -252,6 +317,7 @@ impl Scan {
         if let Some(dir) = &self.config.skill_catalog {
             let root = self.root.join(dir);
             if self.safe(&root).is_ok_and(|d| d.is_dir()) {
+                let skills_line = line(t, "skills");
                 for skill in list(&v["skills"]).unwrap_or_default() {
                     if !self.step() {
                         break;
@@ -260,58 +326,62 @@ impl Scan {
                         .safe(&root.join(skill).join("SKILL.md"))
                         .is_ok_and(|f| f.is_file())
                     {
-                        self.finding("REFERENCE_MISSING", p, line(t, "skills"), "skills", vec![])
+                        self.finding("REFERENCE_MISSING", p, skills_line, "skills", vec![])
                     }
                 }
             }
         }
         edges
     }
-    fn references(&mut self, p: &Path, prompt: &str) -> Vec<String> {
+    fn references(&mut self, p: &Path, prompt: &str, start: usize) -> Vec<String> {
         static LINK: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?:\]\(([^\s()]+\.md)(?:#[^)]*)?\)|(?:^|[\s`])((?:\.codex/agent-instructions/|@rules/|@skills/|\.codex/rules/)[\w./-]+\.md)\b)").unwrap()
         });
         let mut roles = vec![];
-        for cap in LINK.captures_iter(prompt) {
-            if !self.step() {
-                break;
-            }
-            let value = cap.get(1).or(cap.get(2)).unwrap().as_str();
-            if value.contains("://") {
-                continue;
-            }
-            let path = self.mapped(
-                value,
-                if cap.get(1).is_some() {
-                    p.parent().unwrap()
-                } else {
-                    &self.root
-                },
-            );
-            let role = value.contains("agent-instructions/");
-            if value.starts_with("@skills/")
-                && !self
-                    .config
-                    .skill_catalog
-                    .as_ref()
-                    .is_some_and(|d| self.root.join(d).is_dir())
-            {
-                continue;
-            }
-            match self.safe(&path) {
-                Ok(real) if real.is_file() => {
-                    if role && self.load(&path).is_some() {
-                        roles.push(self.label(&path))
-                    }
+        for (offset, body) in prompt.lines().enumerate() {
+            for cap in LINK.captures_iter(body) {
+                if !self.step() {
+                    break;
                 }
-                Err("OUT_OF_SCOPE") => self.finding("OUT_OF_SCOPE", p, 1, "link", vec![]),
-                _ => self.finding(
-                    "REFERENCE_MISSING",
-                    p,
-                    1,
-                    if role { "role document" } else { "local link" },
-                    vec![self.label(&path)],
-                ),
+                let value = cap.get(1).or(cap.get(2)).unwrap().as_str();
+                if value.contains("://") {
+                    continue;
+                }
+                let path = self.mapped(
+                    value,
+                    if cap.get(1).is_some() {
+                        p.parent().unwrap()
+                    } else {
+                        &self.root
+                    },
+                );
+                let role = value.contains("agent-instructions/");
+                if value.starts_with("@skills/")
+                    && !self
+                        .config
+                        .skill_catalog
+                        .as_ref()
+                        .is_some_and(|d| self.root.join(d).is_dir())
+                {
+                    continue;
+                }
+                match self.safe(&path) {
+                    Ok(real) if real.is_file() => {
+                        if role && self.load(&path).is_some() {
+                            roles.push(self.label(&path))
+                        }
+                    }
+                    Err("OUT_OF_SCOPE") => {
+                        self.finding("OUT_OF_SCOPE", p, start + offset, "link", vec![])
+                    }
+                    _ => self.finding(
+                        "REFERENCE_MISSING",
+                        p,
+                        start + offset,
+                        if role { "role document" } else { "local link" },
+                        vec![self.label(&path)],
+                    ),
+                }
             }
         }
         roles
@@ -326,7 +396,7 @@ impl Scan {
         if !done.insert(name) {
             return;
         }
-        let (p, targets) = &g[name];
+        let (p, line, targets) = &g[name];
         if stack.len() >= 128 {
             self.finding("SCAN_LIMIT", p, 1, "delegation depth", vec![]);
             return;
@@ -337,12 +407,12 @@ impl Scan {
                 break;
             }
             if target == name {
-                self.finding("DELEGATION_SELF", p, 1, "tools", vec![])
+                self.finding("DELEGATION_SELF", p, *line, "tools", vec![])
             } else if stack.contains(&target.as_str()) {
                 self.finding(
                     "DELEGATION_CYCLE",
                     p,
-                    1,
+                    *line,
                     "tools",
                     stack
                         .iter()
@@ -354,7 +424,7 @@ impl Scan {
             } else if g.contains_key(target) {
                 self.edges(target, g, stack, done)
             } else if !matches!(target.as_str(), "Explore" | "Plan" | "general-purpose") {
-                self.finding("DELEGATION_UNKNOWN", p, 1, "tools", vec![])
+                self.finding("DELEGATION_UNKNOWN", p, *line, "tools", vec![])
             }
         }
         stack.pop();
