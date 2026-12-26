@@ -687,3 +687,16 @@ fn codex_user_and_project_budgets_are_separate() {
     assert_eq!(v["instructions"][1]["estimated_tokens"], 2);
     assert_eq!(status(&v, "AGENTS.md"), "truncated");
 }
+
+#[test]
+fn closed_output_pipe_does_not_panic() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_ai-instruction-checker"))
+        .args(["rules", "list"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert!(output.stderr.is_empty());
+}
