@@ -1,4 +1,4 @@
-# Rule catalog for 0.1.0
+# Rule catalog
 
 The reference profiles use Codex 0.180.0-alpha.5.1 and Claude Code 2.1.352. Documentation reviewed on 2026-12-26. See the [client comparison](#client-comparison) for the limits of these static profiles.
 
@@ -6,6 +6,9 @@ Sources include [Codex project instructions](https://developers.openai.com/codex
 
 | Rule | Profile | Example |
 | --- | --- | --- |
+| CONFIG_INPUT | Both | An explicitly configured directory is missing, excluded, empty, unreadable, a file or outside the authorized roots. This makes the scan incomplete. |
+| FILTER_EXPECTATION | Claude | A virtual Swift path should match a rule but none of its patterns apply. Also warns when an expected rule has no evaluated filter. |
+| ROLE_PAIR | Both | A named counterpart is missing or the Codex role links omit the configured document. |
 | SCAN_LIMIT | Both | An instruction exceeds 1 MiB |
 | UNREADABLE | Both | Invalid UTF-8 or dangling file symlink |
 | OUT_OF_SCOPE | Both | A file symlink escapes the authorized roots |

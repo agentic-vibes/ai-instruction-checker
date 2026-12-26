@@ -306,8 +306,11 @@ impl Scan {
         let mut matched = false;
         let mut exists = false;
         let mut example = false;
+        let label = self.label(p);
+        let expectations = self.expected.remove(&label).unwrap_or_default();
+        let mut outcomes = vec![false; expectations.len()];
         if let Some(list) = paths.as_array().filter(|l| !l.is_empty()) {
-            for v in list {
+            for (index, v) in list.iter().enumerate() {
                 if !self.step() {
                     return ("skipped", "work limit");
                 }
@@ -326,23 +329,42 @@ impl Scan {
                     return self.bad_filter(p);
                 };
                 let m = g.compile_matcher();
-                if !example && !exists {
+                for (e, outcome) in expectations.iter().zip(&mut outcomes) {
+                    if !self.step() {
+                        return ("skipped", "work limit");
+                    }
+                    *outcome |= m.is_match(&e.path);
+                }
+                let mut examples = vec![];
+                if self.coverage || !example && !exists {
                     for path in &self.config.filter_examples {
                         if self.work <= 1 {
-                            break;
+                            self.step();
+                            return ("skipped", "work limit");
                         }
                         self.work -= 1;
                         if m.is_match(path) {
                             example = true;
-                            break;
+                            if !self.coverage {
+                                break;
+                            }
+                            if self.processed < path.len() {
+                                self.finding("SCAN_LIMIT", p, 1, "coverage bytes", vec![]);
+                                self.work = 0;
+                                return ("skipped", "coverage limit");
+                            }
+                            self.processed -= path.len();
+                            examples.push(path.clone());
                         }
                     }
                 }
-                matched |= self
+                let target = self
                     .target
                     .as_ref()
                     .is_some_and(|t| m.is_match(self.label(t)));
-                if !exists {
+                matched |= target;
+                let mut checkout = false;
+                if self.coverage || !exists {
                     // Paths sort by component, so files below the literal prefix are contiguous.
                     for file in self
                         .files
@@ -355,17 +377,44 @@ impl Scan {
                         self.work -= 1;
                         if m.is_match(self.label(file)) {
                             exists = true;
+                            checkout = true;
                             break;
                         }
                     }
                     if self.work <= 1 {
                         self.step();
-                        break;
+                        return ("skipped", "work limit");
                     }
+                }
+                if self.coverage {
+                    if self.report.coverage.len() >= 8192 {
+                        self.finding("SCAN_LIMIT", p, 1, "coverage rows", vec![]);
+                        self.work = 0;
+                        return ("skipped", "coverage limit");
+                    }
+                    self.report.coverage.push(Pattern {
+                        rule: label.clone(),
+                        index,
+                        pattern: v.as_str().unwrap().into(),
+                        checkout,
+                        examples,
+                        target,
+                    });
                 }
             }
         } else {
             return self.bad_filter(p);
+        }
+        for (e, outcome) in expectations.iter().zip(outcomes) {
+            if outcome != e.matches {
+                self.finding(
+                    "FILTER_EXPECTATION",
+                    p,
+                    2,
+                    &format!("{} expected match={} actual={outcome}", e.path, e.matches),
+                    vec![],
+                );
+            }
         }
         if !exists && !example {
             self.finding("UNMATCHED_FILTER", p, 2, "paths", vec![])

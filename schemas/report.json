@@ -6,11 +6,58 @@
     "profiles",
     "assumptions",
     "complete",
+    "discovery",
     "instructions",
     "agents",
     "findings"
   ],
   "properties": {
+    "discovery": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["profile", "partial", "instructions", "agents"],
+        "properties": {
+          "profile": { "enum": ["codex", "claude-code"] },
+          "partial": { "type": "boolean" },
+          "instructions": { "type": "integer", "minimum": 0 },
+          "agents": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "maxItems": 8192,
+      "items": {
+        "type": "object",
+        "required": ["rule", "index", "pattern", "checkout", "examples", "target"],
+        "properties": {
+          "rule": { "type": "string" },
+          "index": { "type": "integer", "minimum": 0 },
+          "pattern": { "type": "string" },
+          "checkout": { "type": "boolean" },
+          "examples": { "type": "array", "items": { "type": "string" } },
+          "target": { "type": "boolean" }
+        }
+      }
+    },
+    "declarations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "agent", "identifier", "used"],
+        "properties": {
+          "key": { "enum": ["codex_models", "claude_tools"] },
+          "agent": { "type": "string" },
+          "identifier": { "type": "string" },
+          "used": { "type": "boolean" }
+        }
+      }
+    },
+    "unused_suppressions": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 }
+    },
     "version": {
       "type": "string"
     },

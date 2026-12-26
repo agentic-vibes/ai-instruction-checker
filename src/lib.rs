@@ -1,4 +1,5 @@
 mod agents;
+mod coverage;
 mod discovery;
 mod report;
 mod resolve;
@@ -20,12 +21,28 @@ pub struct Config {
     pub codex_models: BTreeMap<String, String>,
     pub claude_tools: BTreeMap<String, BTreeSet<String>>,
     pub filter_examples: BTreeSet<String>,
+    pub filter_expectations: Vec<Expectation>,
+    pub role_pairs: Vec<RolePair>,
     pub codex_agents: Option<String>,
     pub claude_agents: Option<String>,
     pub rules: Option<String>,
     pub skill_catalog: Option<String>,
     pub exclude: Vec<PathBuf>,
     pub suppress: Vec<Suppression>,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Expectation {
+    pub rule: String,
+    pub path: String,
+    pub matches: bool,
+}
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RolePair {
+    pub codex: String,
+    pub claude: String,
+    pub role: String,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,16 +77,30 @@ struct Scan {
     processed: usize,
     work: usize,
     report: Report,
+    coverage: bool,
+    expected: BTreeMap<String, Vec<Expectation>>,
+    declarations: BTreeSet<Declaration>,
 }
 pub fn scan(options: Options) -> Result<Report, &'static str> {
+    scan_with_coverage(options, false)
+}
+pub fn scan_with_coverage(options: Options, coverage: bool) -> Result<Report, &'static str> {
     if !matches!(options.profile.as_str(), "codex" | "claude-code" | "all") {
         return Err("invalid profile");
     }
     let mut s = Scan::discover(&options)?;
+    s.coverage = coverage;
+    let full = options.paths.is_empty() || options.paths.iter().any(|p| s.root.join(p) == s.root);
+    if full && !options.agents_only && options.profile != "codex" {
+        for item in std::mem::take(&mut s.config.filter_expectations) {
+            s.expected.entry(item.rule.clone()).or_default().push(item);
+        }
+    }
     for profile in ["codex", "claude-code"] {
         if options.profile != "all" && options.profile != profile {
             continue;
         }
+        let before = (s.report.instructions.len(), s.report.agents.len());
         if !options.agents_only {
             if profile == "codex" {
                 s.codex()
@@ -78,13 +109,14 @@ pub fn scan(options: Options) -> Result<Report, &'static str> {
             }
         }
         s.agents(profile);
+        s.report.discovery.push(Discovery {
+            profile,
+            partial: !full,
+            instructions: s.report.instructions.len() - before.0,
+            agents: s.report.agents.len() - before.1,
+        });
     }
-    s.report.findings.retain(|f| {
-        !s.config
-            .suppress
-            .iter()
-            .any(|x| x.rule == f.rule && x.path == f.path && f.severity != "incomplete")
-    });
+    s.finish_coverage(&options, full);
     Ok(s.report)
 }
 fn local(p: &Path) -> bool {

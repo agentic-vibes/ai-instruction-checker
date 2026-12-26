@@ -43,6 +43,7 @@ Run from the project root or pass `--root`. The checker reads a TOML file only w
 
 ```sh
 ai-instruction-checker check . --profile all --format json
+ai-instruction-checker check . --coverage --format json
 ai-instruction-checker explain --profile codex --root . --cwd src --path src/main.rs
 ai-instruction-checker explain --profile claude-code --root . --cwd . --path src/main.rs
 ai-instruction-checker agents list --profile all
