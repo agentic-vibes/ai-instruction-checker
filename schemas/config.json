@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Checker TOML decoded as JSON",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "filter_examples": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1, "description": "Literal project-relative consumer path without glob syntax" }
+    },
+    "codex_models": {
+      "type": "object",
+      "propertyNames": { "pattern": "\\S" },
+      "additionalProperties": { "type": "string", "pattern": "\\S" }
+    },
+    "claude_tools": {
+      "type": "object",
+      "propertyNames": { "pattern": "\\S" },
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string", "pattern": "\\S", "not": { "pattern": "[*]" } }
+      }
+    },
+    "project_doc_max_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "instruction_files": {
+      "enum": [
+        "claude-md",
+        "claude-md-and-agents-md",
+        "claude-md-or-agents-md",
+        "managed-only"
+      ]
+    },
+    "codex_agents": {
+      "type": "string"
+    },
+    "claude_agents": {
+      "type": "string"
+    },
+    "rules": {
+      "type": "string"
+    },
+    "skill_catalog": {
+      "type": "string"
+    },
+    "exclude": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "project_doc_fallback_filenames": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "suppress": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "rule",
+          "reason"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rule": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  }
+}

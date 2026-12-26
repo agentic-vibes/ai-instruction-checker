@@ -1,0 +1,455 @@
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+fn put(root: &Path, p: &str, t: impl AsRef<[u8]>) {
+    let path = root.join(p);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, t).unwrap()
+}
+fn run(root: &Path, args: &[&str], code: i32) -> Value {
+    let invoke = || {
+        Command::new(env!("CARGO_BIN_EXE_ai-instruction-checker"))
+            .args(args)
+            .arg("--root")
+            .arg(root)
+            .args(["--format", "json"])
+            .output()
+            .unwrap()
+    };
+    let out = invoke();
+    assert_eq!(
+        out.status.code(),
+        Some(code),
+        "{} {}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(out.stdout, invoke().stdout);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("private-body"));
+    serde_json::from_str(&text).unwrap()
+}
+fn has(v: &Value, id: &str) -> bool {
+    v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rule"] == id)
+}
+fn status(v: &Value, path: &str) -> String {
+    v["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["path"] == path)
+        .unwrap()["status"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+#[test]
+fn startup_and_budget() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, ".git/HEAD", "");
+    put(r, "AGENTS.md", "abc");
+    put(r, "src/AGENTS.override.md", "private-body");
+    put(r, "src/AGENTS.md", "regular");
+    put(r, "config.toml", "project_doc_max_bytes=5");
+    let v = run(
+        r,
+        &["explain", "--profile", "codex", "--path", "src/main.rs"],
+        0,
+    );
+    assert_eq!(status(&v, "src/AGENTS.override.md"), "excluded");
+    let v = run(
+        r,
+        &[
+            "explain",
+            "--profile",
+            "codex",
+            "--cwd",
+            "src",
+            "--config",
+            "config.toml",
+            "--fail-on",
+            "warning",
+        ],
+        1,
+    );
+    assert_eq!(status(&v, "src/AGENTS.override.md"), "truncated");
+    assert_eq!(status(&v, "src/AGENTS.md"), "shadowed");
+    assert!(has(&v, "CODEX_SHADOWED") && has(&v, "CODEX_BUDGET"));
+    assert_eq!(v["instructions"][1]["included"], 2);
+}
+#[test]
+fn authorized_ancestor() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, "AGENTS.md", "parent");
+    put(r, "repo/.git/HEAD", "");
+    put(r, "repo/AGENTS.md", "child");
+    let v = run(&r.join("repo"), &["check"], 0);
+    assert_eq!(v["instructions"].as_array().unwrap().len(), 2);
+    let v = run(&r.join("repo"), &["check", "--allow-root", ".."], 0);
+    assert_eq!(v["instructions"][0]["status"], "excluded");
+    assert_eq!(v["instructions"][2]["status"], "initial");
+}
+#[test]
+fn filters_and_aliases() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(
+        r,
+        "rules/main.md",
+        "---\npaths: ['src/**/*.rs']\n---\n@rules/sub.txt",
+    );
+    put(r, "rules/sub.txt", "private-body");
+    put(r, "src/main.rs", "");
+    put(
+        r,
+        "config.toml",
+        "rules='rules'\n[aliases]\n'@rules'='rules'",
+    );
+    for (p, s) in [("src/main.rs", "matched"), ("README.md", "conditional")] {
+        let v = run(r, &["explain", "--config", "config.toml", "--path", p], 0);
+        assert_eq!(status(&v, "rules/main.md"), s);
+        assert_eq!(status(&v, "rules/sub.txt"), s);
+        assert!(!has(&v, "UNMATCHED_FILTER"))
+    }
+    put(r, "rules/main.md", "---\npaths: ['[']\n---\n");
+    assert!(has(
+        &run(r, &["check", "--config", "config.toml"], 1),
+        "PATH_FILTER"
+    ));
+}
+#[test]
+fn imports() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(
+        r,
+        "CLAUDE.md",
+        "[link](missing.md)\n`@missing.md`\n```\n@no.md\n```\n@b.md",
+    );
+    put(r, "b.md", "@CLAUDE.md");
+    let v = run(r, &["check"], 1);
+    assert!(has(&v, "IMPORT_CYCLE"));
+    assert!(!has(&v, "IMPORT_MISSING"));
+    assert_eq!(v["findings"][0]["related"].as_array().unwrap().len(), 3);
+    put(r, "b.md", "@missing.md");
+    assert!(has(&run(r, &["check"], 1), "IMPORT_MISSING"))
+}
+#[cfg(unix)]
+#[test]
+fn symlinks() {
+    use std::os::unix::fs::symlink;
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, "AGENTS.md", "private-body");
+    put(r, "c.toml", "instruction_files='claude-md-and-agents-md'");
+    symlink("AGENTS.md", r.join("CLAUDE.md")).unwrap();
+    let v = run(
+        r,
+        &["check", "--profile", "claude-code", "--config", "c.toml"],
+        0,
+    );
+    assert_eq!(status(&v, "AGENTS.md"), "duplicate");
+    assert_eq!(v["instructions"][0]["origin"], "AGENTS.md");
+    let other = tempdir().unwrap();
+    put(other.path(), "x", "private-body");
+    symlink(other.path().join("x"), r.join("CLAUDE.local.md")).unwrap();
+    assert!(has(&run(r, &["check"], 2), "OUT_OF_SCOPE"));
+}
+#[test]
+fn hostile_files() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, "AGENTS.md", [255]);
+    assert!(has(&run(r, &["check"], 2), "UNREADABLE"));
+    put(r, "AGENTS.md", vec![65; 1024 * 1024 + 1]);
+    assert!(has(&run(r, &["check"], 2), "SCAN_LIMIT"));
+}
+fn agent(name: &str, tools: &str) -> String {
+    format!(
+        "---\nname: {name}\ndescription: role {name}\ntools: {tools}\n---\nmentions developer in prose only"
+    )
+}
+#[test]
+fn olympus() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(
+        r,
+        "c.toml",
+        "codex_agents='codex/agents'\nclaude_agents='agents'\n[aliases]\n'.codex/agent-instructions'='agents'",
+    );
+    for n in [
+        "april",
+        "baxter",
+        "casey",
+        "donatello",
+        "krang",
+        "leonardo",
+        "michelangelo",
+        "raphael",
+        "splinter",
+    ] {
+        put(r, &format!("agents/{n}.md"), agent(n, "Read"));
+        put(
+            r,
+            &format!("codex/agents/{n}.toml"),
+            format!(
+                "name='{n}'\ndescription='role {n}'\ndeveloper_instructions='Read `.codex/agent-instructions/{n}.md`'"
+            ),
+        );
+    }
+    let args = ["agents", "check", "--config", "c.toml"];
+    let v = run(r, &args, 0);
+    assert_eq!(v["agents"].as_array().unwrap().len(), 18);
+    assert_eq!(v["agents"][0]["roles"][0], "agents/april.md");
+    assert_eq!(v["findings"], serde_json::json!([]));
+    fs::remove_file(r.join("agents/april.md")).unwrap();
+    assert!(has(&run(r, &args, 1), "REFERENCE_MISSING"));
+    put(r, "agents/duplicate.md", agent("casey", "Read"));
+    assert!(has(&run(r, &args, 1), "AGENT_DUPLICATE"))
+}
+#[test]
+fn fields() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, ".claude/agents/x.md", "---\nname: [\n---\nprivate-body");
+    put(
+        r,
+        ".codex/agents/y.toml",
+        "name='y'\ndescription='private-body'",
+    );
+    let v = run(r, &["agents", "check"], 1);
+    assert!(has(&v, "FRONTMATTER") && has(&v, "AGENT_FIELD"));
+    assert_eq!(v["findings"][0]["detail"], "developer_instructions");
+}
+#[test]
+fn delegation() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, ".claude/agents/a.md", agent("a", "Agent(b, a, missing)"));
+    put(r, ".claude/agents/b.md", agent("b", "Agent(a)"));
+    let v = run(r, &["check"], 1);
+    for id in [
+        "DELEGATION_SELF",
+        "DELEGATION_UNKNOWN",
+        "DELEGATION_CYCLE",
+        "HANDOFF",
+    ] {
+        assert!(has(&v, id))
+    }
+}
+#[test]
+fn suppression() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, "AGENTS.md", "");
+    put(
+        r,
+        "c.toml",
+        "[[suppress]]\nrule='EMPTY'\npath='AGENTS.md'\nreason='placeholder'",
+    );
+    assert!(has(&run(r, &["check", "--fail-on", "warning"], 1), "EMPTY"));
+    assert!(!has(
+        &run(
+            r,
+            &["check", "--config", "c.toml", "--fail-on", "warning"],
+            0
+        ),
+        "EMPTY"
+    ));
+}
+#[test]
+fn catalog_and_tools() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(
+        r,
+        ".claude/agents/a.md",
+        "---\nname: a\ndescription: review\ntools: [Read, Something]\ndisallowedTools: Read\nskills: [missing]\npermissionMode: bypassPermissions\n---\nreview",
+    );
+    put(
+        r,
+        ".claude/agents/b.md",
+        "---\nname: b\ndescription: review\n---\nreview",
+    );
+    put(r, ".codex/agents/a.toml", "name=[");
+    put(r, "config.toml", "skill_catalog='skills'");
+    let args = ["check", "--config", "config.toml"];
+    let v = run(r, &args, 1);
+    for id in [
+        "TOOL_CONFLICT",
+        "UNVERIFIED",
+        "BROAD_ACCESS",
+        "ROLE_OVERLAP",
+        "AGENT_TOML",
+    ] {
+        assert!(has(&v, id))
+    }
+    assert!(!has(&v, "REFERENCE_MISSING"));
+    put(r, "skills/other/SKILL.md", "private-body");
+    assert!(has(&run(r, &args, 1), "REFERENCE_MISSING"));
+}
+#[test]
+fn conflicts_and_duplicates() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, "CLAUDE.md", "Always run tests");
+    put(r, "CLAUDE.local.md", "Never run tests");
+    put(r, ".claude/rules/a.md", "Always run tests");
+    put(
+        r,
+        ".claude/rules/b.md",
+        "---\npaths: ['*.java']\n---\nNever run tests",
+    );
+    let v = run(r, &["check"], 0);
+    for id in ["CONFLICT", "DUPLICATE_CONTENT", "UNMATCHED_FILTER"] {
+        assert!(has(&v, id))
+    }
+    put(r, "CLAUDE.local.md", "Local instructions");
+    assert!(!has(&run(r, &["check"], 0), "CONFLICT"));
+}
+#[test]
+fn fallback_and_limit() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(
+        r,
+        "config.toml",
+        "project_doc_fallback_filenames=['guide.md']",
+    );
+    put(r, "guide.md", "private-body");
+    let v = run(r, &["check", "--config", "config.toml"], 0);
+    assert_eq!(status(&v, "guide.md"), "initial");
+    put(r, "CLAUDE.md", "@0.md");
+    for i in 0..7 {
+        put(r, &format!("{i}.md"), format!("@{}.md", i + 1))
+    }
+    let v = run(r, &["check"], 2);
+    assert!(has(&v, "SCAN_LIMIT"));
+    assert_eq!(v["complete"], false);
+}
+#[test]
+fn invalid_options_and_annotations() {
+    let d = tempdir().unwrap();
+    let r = d.path();
+    put(r, ".claude/agents/bad.md", "private-body");
+    put(r, "config.toml", "unknown=true");
+    let cmd = || Command::new(env!("CARGO_BIN_EXE_ai-instruction-checker"));
+    let out = cmd()
+        .current_dir(r)
+        .args(["check", ".", "--format", "github"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .starts_with("::error file=.claude/agents/bad.md,line=1::FRONTMATTER")
+    );
+    assert_eq!(
+        cmd()
+            .current_dir(r)
+            .args(["check", "--config", "config.toml"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    let out = cmd()
+        .current_dir(r)
+        .args(["check", "--format", "agent-json"])
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(has(&v, "FRONTMATTER"));
+}
+
+#[test]
+fn project_catalogs_are_exact_and_agent_scoped() {
+    let dir = tempdir().unwrap();
+    let r = dir.path();
+    put(
+        r,
+        "c.toml",
+        "[codex_models]\na='custom-model'\n[claude_tools]\na=['mcp__server__read']",
+    );
+    put(
+        r,
+        ".codex/agents/a.toml",
+        "name='a'\ndescription='review'\nmodel='custom-model'\ndeveloper_instructions='review'",
+    );
+    put(
+        r,
+        ".claude/agents/a.md",
+        agent("a", "Read, mcp__server__read"),
+    );
+    let args = ["agents", "check", "--config", "c.toml", "--fail-on", "info"];
+    assert_eq!(run(r, &args, 0)["findings"], serde_json::json!([]));
+    assert_eq!(
+        run(r, &["agents", "check"], 0)["findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    put(r, ".claude/agents/b.md", agent("b", "mcp__server__read"));
+    put(
+        r,
+        ".claude/agents/a.md",
+        agent("a", "mcp__server__read, mcp__server__raed"),
+    );
+    put(
+        r,
+        ".codex/agents/a.toml",
+        "name='a'\ndescription='review'\nmodel='custom-model-typo'\ndeveloper_instructions='review'",
+    );
+    let v = run(r, &args, 1);
+    let findings = v["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3);
+    assert!(findings.iter().all(|f| f["rule"] == "UNVERIFIED"));
+}
+#[test]
+fn consumer_examples_do_not_activate_rules_or_mask_bad_filters() {
+    let dir = tempdir().unwrap();
+    let r = dir.path();
+    put(r, "c.toml", "filter_examples=['app/Http/Order.php']");
+    let rule = ".claude/rules/api.md";
+    put(r, rule, "---\npaths: ['app/Http/**/*.php']\n---\nreview");
+    let args = ["check", "--config", "c.toml", "--fail-on", "info"];
+    let v = run(r, &args, 0);
+    assert_eq!(status(&v, rule), "conditional");
+    assert_eq!(v["instructions"][0]["included"], 0);
+    assert!(!r.join("app").exists());
+    assert_eq!(
+        status(
+            &run(
+                r,
+                &[
+                    "explain",
+                    "--config",
+                    "c.toml",
+                    "--path",
+                    "app/Http/Order.php"
+                ],
+                0
+            ),
+            rule
+        ),
+        "matched"
+    );
+    assert!(has(&run(r, &["check"], 0), "UNMATCHED_FILTER"));
+    put(r, rule, "---\npaths: ['app/Htpp/**/*.php']\n---\nreview");
+    assert!(has(&run(r, &args, 1), "UNMATCHED_FILTER"));
+    put(
+        r,
+        rule,
+        "---\npaths: ['app/Http/**/*.php', '[']\n---\nreview",
+    );
+    assert!(has(&run(r, &args, 1), "PATH_FILTER"));
+}

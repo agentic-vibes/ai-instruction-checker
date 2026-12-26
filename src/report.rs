@@ -1,0 +1,212 @@
+use super::*;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+pub const RULES: &[(&str, &str, &str)] = &[
+    (
+        "SCAN_LIMIT",
+        "incomplete",
+        "Reduce the scan scope or file size",
+    ),
+    (
+        "UNREADABLE",
+        "incomplete",
+        "Use a readable UTF-8 regular file",
+    ),
+    (
+        "OUT_OF_SCOPE",
+        "incomplete",
+        "Keep targets inside explicitly allowed roots",
+    ),
+    (
+        "EMPTY",
+        "warning",
+        "Add instructions or remove the empty file",
+    ),
+    (
+        "DUPLICATE_CONTENT",
+        "warning",
+        "Keep a single copy of identical instructions",
+    ),
+    (
+        "CODEX_SHADOWED",
+        "warning",
+        "Remove the lower priority file or combine instructions",
+    ),
+    (
+        "CODEX_BUDGET",
+        "warning",
+        "Shorten the chain or raise project_doc_max_bytes",
+    ),
+    ("IMPORT_MISSING", "error", "Repair the local import"),
+    ("IMPORT_CYCLE", "error", "Remove a recursive import"),
+    ("FRONTMATTER", "error", "Fix the YAML header and delimiters"),
+    (
+        "PATH_FILTER",
+        "error",
+        "Use a list of relative glob patterns",
+    ),
+    (
+        "UNMATCHED_FILTER",
+        "info",
+        "Check the scanned paths and configured consumer examples",
+    ),
+    (
+        "CONFLICT",
+        "warning",
+        "Reconcile opposite directives in the same scope",
+    ),
+    ("AGENT_TOML", "error", "Repair TOML syntax"),
+    (
+        "AGENT_FIELD",
+        "error",
+        "Supply the required field using a supported type or value",
+    ),
+    (
+        "AGENT_DUPLICATE",
+        "error",
+        "Choose a unique name in this profile",
+    ),
+    (
+        "TOOL_CONFLICT",
+        "error",
+        "Remove contradictory tool declarations",
+    ),
+    (
+        "REFERENCE_MISSING",
+        "error",
+        "Repair the link or configure a source alias",
+    ),
+    ("DELEGATION_UNKNOWN", "error", "Declare the target agent"),
+    (
+        "DELEGATION_SELF",
+        "error",
+        "Remove the direct self reference",
+    ),
+    ("DELEGATION_CYCLE", "error", "Break the delegation cycle"),
+    (
+        "UNVERIFIED",
+        "info",
+        "Verify model or tool availability in the client",
+    ),
+    ("BROAD_ACCESS", "info", "Review unrestricted access"),
+    (
+        "ROLE_OVERLAP",
+        "info",
+        "Differentiate identical role descriptions",
+    ),
+    ("HANDOFF", "info", "Describe how to return delegated work"),
+];
+#[derive(Serialize, Default)]
+pub struct Report {
+    pub version: &'static str,
+    pub profiles: &'static str,
+    pub assumptions: &'static str,
+    pub complete: bool,
+    pub instructions: Vec<Selection>,
+    pub agents: Vec<Agent>,
+    pub findings: Vec<Finding>,
+}
+#[derive(Serialize)]
+pub struct Selection {
+    pub profile: &'static str,
+    pub path: String,
+    pub origin: String,
+    pub scope: String,
+    pub order: usize,
+    pub status: &'static str,
+    pub reason: &'static str,
+    pub bytes: usize,
+    pub included: usize,
+}
+#[derive(Serialize)]
+pub struct Agent {
+    pub profile: &'static str,
+    pub name: String,
+    pub origin: String,
+    pub scope: &'static str,
+    pub roles: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct Finding {
+    pub rule: &'static str,
+    pub severity: &'static str,
+    pub path: String,
+    pub line: usize,
+    pub detail: String,
+    pub related: Vec<String>,
+    pub remediation: &'static str,
+    pub fingerprint: String,
+}
+impl Scan {
+    pub(crate) fn label(&self, p: &Path) -> String {
+        if let Ok(rel) = p.strip_prefix(&self.root) {
+            return if rel.as_os_str().is_empty() {
+                ".".into()
+            } else {
+                rel.to_string_lossy().replace('\\', "/")
+            };
+        }
+        for (i, a) in self.allowed.iter().enumerate() {
+            if let Ok(r) = p.strip_prefix(a) {
+                return format!("@root{i}/{}", r.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        "<external>".into()
+    }
+    pub(crate) fn finding(
+        &mut self,
+        rule: &'static str,
+        p: &Path,
+        line: usize,
+        detail: &str,
+        related: Vec<String>,
+    ) {
+        let (_, severity, remediation) = RULES.iter().find(|r| r.0 == rule).unwrap();
+        if *severity == "incomplete" {
+            self.report.complete = false
+        }
+        if self.report.findings.len() > 4096 {
+            return;
+        }
+        if self.report.findings.len() == 4096 && rule != "SCAN_LIMIT" {
+            return self.finding("SCAN_LIMIT", &self.root.clone(), 1, "findings", vec![]);
+        }
+        let path = self.label(p);
+        let fingerprint = format!(
+            "{:x}",
+            Sha256::digest(format!("{rule}|{path}|{line}|{detail}|{related:?}"))
+        );
+        self.report.findings.push(Finding {
+            rule,
+            severity,
+            path,
+            line,
+            detail: detail.into(),
+            related,
+            remediation,
+            fingerprint,
+        });
+    }
+    pub(crate) fn select(
+        &mut self,
+        profile: &'static str,
+        p: &Path,
+        status: &'static str,
+        reason: &'static str,
+        bytes: usize,
+        included: usize,
+    ) {
+        let origin = p.canonicalize().unwrap_or_else(|_| p.into());
+        self.report.instructions.push(Selection {
+            profile,
+            path: self.label(p),
+            origin: self.label(&origin),
+            scope: self.label(p.parent().unwrap_or(p)),
+            order: self.report.instructions.len() + 1,
+            status,
+            reason,
+            bytes,
+            included,
+        })
+    }
+}

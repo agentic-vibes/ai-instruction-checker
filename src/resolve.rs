@@ -1,0 +1,407 @@
+use super::*;
+use globset::GlobBuilder;
+use regex::Regex;
+use serde_json::Value;
+use std::sync::LazyLock;
+
+pub(super) fn header(text: &str) -> Result<(Value, &str), usize> {
+    let mut lines = text.split_inclusive('\n');
+    if lines.next().map(str::trim) != Some("---") {
+        return Err(1);
+    }
+    let start = text.len() - lines.clone().map(str::len).sum::<usize>();
+    let mut end = start;
+    for line in lines {
+        if line.trim() == "---" {
+            let data: Value = serde_yaml::from_str(&text[start..end])
+                .map_err(|e| e.location().map_or(1, |l| l.line() + 1))?;
+            if !data.is_object() {
+                return Err(2);
+            }
+            return Ok((data, &text[end + line.len()..]));
+        }
+        end += line.len();
+    }
+    Err(1)
+}
+#[derive(Default)]
+struct Context {
+    seen: BTreeSet<PathBuf>,
+    stack: Vec<PathBuf>,
+    content: BTreeMap<Arc<str>, String>,
+    directives: BTreeMap<(PathBuf, String), (bool, String)>,
+}
+impl Scan {
+    pub(super) fn codex(&mut self) {
+        let boundary = self
+            .cwd
+            .ancestors()
+            .take_while(|d| d.starts_with(&self.root))
+            .find(|d| d.join(".git").exists())
+            .unwrap_or(&self.cwd)
+            .to_owned();
+        let mut names = vec!["AGENTS.override.md".to_string(), "AGENTS.md".into()];
+        names.extend(self.config.project_doc_fallback_filenames.clone());
+        let mut budget = self.config.project_doc_max_bytes.unwrap_or(32768);
+        let mut context = Context::default();
+        let mut dirs = self.dirs.clone();
+        dirs.extend(self.user.clone());
+        for d in self.user.clone().into_iter().chain(
+            dirs.into_iter()
+                .filter(|d| Some(d) != self.user.as_ref())
+                .collect::<Vec<_>>(),
+        ) {
+            let global = self.user.as_ref() == Some(&d);
+            let mut winner: Option<PathBuf> = None;
+            for name in &names {
+                let p = d.join(name);
+                if !self.files.contains(&p) && !(global && p.exists()) {
+                    continue;
+                }
+                let Some(text) = self.load(&p) else { continue };
+                let n = text.len();
+                let (status, reason, count) = if !global && !d.starts_with(&boundary) {
+                    ("excluded", "outside Git boundary or no Git root", 0)
+                } else if !global && !self.cwd.starts_with(&d) {
+                    ("excluded", "outside startup chain", 0)
+                } else if text.trim().is_empty() {
+                    self.finding("EMPTY", &p, 1, "", vec![]);
+                    ("skipped", "empty", 0)
+                } else if let Some(first) = &winner {
+                    self.finding("CODEX_SHADOWED", &p, 1, "", vec![self.label(first)]);
+                    ("shadowed", "higher priority file", 0)
+                } else {
+                    winner = Some(p.as_path().to_owned());
+                    let count = if global { n } else { n.min(budget) };
+                    if !global {
+                        budget -= count
+                    }
+                    if count < n {
+                        self.finding("CODEX_BUDGET", &p, 1, "", vec![]);
+                        (
+                            if count == 0 { "excluded" } else { "truncated" },
+                            "combined byte limit",
+                            count,
+                        )
+                    } else {
+                        self.quality(&p, &text, &mut context);
+                        (
+                            "initial",
+                            if global {
+                                "explicit user directory"
+                            } else {
+                                "startup chain"
+                            },
+                            n,
+                        )
+                    }
+                };
+                self.select("codex", &p, status, reason, n, count);
+            }
+        }
+        for p in self
+            .files
+            .iter()
+            .filter(|p| {
+                p.starts_with(self.root.join(".codex/rules"))
+                    && p.extension().is_some_and(|x| x == "md")
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            if let Some(t) = self.load(&p) {
+                self.select(
+                    "codex",
+                    &p,
+                    "project-defined",
+                    "requires project instructions",
+                    t.len(),
+                    0,
+                )
+            }
+        }
+    }
+    fn quality(&mut self, p: &Path, t: &Arc<str>, ctx: &mut Context) {
+        if let Some(first) = ctx.content.insert(t.clone(), self.label(p)) {
+            self.finding("DUPLICATE_CONTENT", p, 1, "", vec![first])
+        }
+        for (i, line) in t.lines().enumerate() {
+            let line = line.trim().trim_start_matches("- ");
+            let (negative, key) = if let Some(s) = line.strip_prefix("Always ") {
+                (false, s)
+            } else if let Some(s) = line.strip_prefix("Never ") {
+                (true, s)
+            } else {
+                continue;
+            };
+            if key.is_empty() {
+                continue;
+            }
+            if let Some((prev, location)) = ctx.directives.insert(
+                (p.parent().unwrap().into(), key.into()),
+                (negative, format!("{}:{}", self.label(p), i + 1)),
+            ) && prev != negative
+            {
+                self.finding(
+                    "CONFLICT",
+                    p,
+                    i + 1,
+                    "same directory, later directive",
+                    vec![location],
+                )
+            }
+        }
+    }
+    pub(super) fn claude(&mut self) {
+        let mode = self
+            .config
+            .instruction_files
+            .as_deref()
+            .unwrap_or("claude-md-or-agents-md")
+            .to_owned();
+        let names = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+        let any = self
+            .cwd
+            .ancestors()
+            .any(|d| names.iter().any(|n| self.files.contains(&d.join(n))));
+        let agents =
+            mode == "claude-md-and-agents-md" || (!any && mode == "claude-md-or-agents-md");
+        let mut ctx = Context::default();
+        if let Some(user) = &self.user {
+            let p = user.join("CLAUDE.md");
+            if p.exists() && mode != "managed-only" {
+                self.visit(&p, "initial", "explicit user directory", &mut ctx)
+            }
+        }
+        let rules = self
+            .root
+            .join(self.config.rules.as_deref().unwrap_or(".claude/rules"));
+        let mut items = vec![];
+        for d in &self.dirs {
+            if d.ends_with(".claude") {
+                continue;
+            }
+            for n in names.into_iter().chain(["AGENTS.md"]) {
+                let p = d.join(n);
+                if self.files.contains(&p) {
+                    items.push((d.clone(), p, n == "AGENTS.md", false))
+                }
+            }
+        }
+        for p in &self.files {
+            if p.starts_with(&rules) && p.extension().is_some_and(|e| e == "md") {
+                items.push((self.root.clone(), p.clone(), false, true))
+            }
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        for (dir, p, is_agent, rule) in items {
+            let (status, reason) = if mode == "managed-only" || is_agent && !agents {
+                ("excluded", "instructionFiles setting")
+            } else if rule {
+                self.filter(&p)
+            } else if self.cwd.starts_with(&dir) {
+                ("initial", "ancestor")
+            } else if self.target.as_ref().is_some_and(|t| t.starts_with(&dir)) {
+                ("matched", "nested target")
+            } else {
+                ("conditional", "nested directory")
+            };
+            self.visit(&p, status, reason, &mut ctx)
+        }
+    }
+    fn filter(&mut self, p: &Path) -> (&'static str, &'static str) {
+        let Some(t) = self.load(p) else {
+            return ("skipped", "unreadable");
+        };
+        if t.lines().next().map(str::trim) != Some("---") {
+            return ("initial", "unfiltered rule");
+        }
+        let data = match header(&t) {
+            Ok((v, _)) => v,
+            Err(line) => {
+                self.finding("FRONTMATTER", p, line, "", vec![]);
+                return ("skipped", "invalid header");
+            }
+        };
+        let Some(paths) = data.get("paths") else {
+            return ("initial", "unfiltered rule");
+        };
+        let mut matched = false;
+        let mut exists = false;
+        let mut example = false;
+        if let Some(list) = paths.as_array().filter(|l| !l.is_empty()) {
+            for v in list {
+                let Some(g) = v
+                    .as_str()
+                    .filter(|s| !s.is_empty() && local(Path::new(s)) && s.len() < 1024)
+                    .map(|s| self.label(&self.mapped(s, &self.root)))
+                    .and_then(|s| GlobBuilder::new(&s).literal_separator(true).build().ok())
+                else {
+                    return self.bad_filter(p);
+                };
+                let m = g.compile_matcher();
+                if !example && !exists {
+                    for path in &self.config.filter_examples {
+                        if self.work <= 1 {
+                            break;
+                        }
+                        self.work -= 1;
+                        if m.is_match(path) {
+                            example = true;
+                            break;
+                        }
+                    }
+                }
+                matched |= self
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| m.is_match(self.label(t)));
+                if !exists {
+                    for file in &self.files {
+                        if self.work <= 1 {
+                            break;
+                        }
+                        self.work -= 1;
+                        if m.is_match(self.label(file)) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if self.work <= 1 {
+                        self.step();
+                        break;
+                    }
+                }
+            }
+        } else {
+            return self.bad_filter(p);
+        }
+        if !exists && !example {
+            self.finding("UNMATCHED_FILTER", p, 2, "paths", vec![])
+        }
+        if matched {
+            ("matched", "path filter")
+        } else if example && !exists {
+            (
+                "conditional",
+                "path filter matches a configured example only",
+            )
+        } else {
+            ("conditional", "path filter")
+        }
+    }
+    fn bad_filter(&mut self, p: &Path) -> (&'static str, &'static str) {
+        self.finding("PATH_FILTER", p, 2, "paths", vec![]);
+        ("skipped", "invalid filter")
+    }
+    fn visit(&mut self, p: &Path, status: &'static str, reason: &'static str, ctx: &mut Context) {
+        static IMPORT: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?:^|\s)@([\w./~@+-]+)").unwrap());
+        if ctx.stack.len() > 5 {
+            self.finding("SCAN_LIMIT", p, 1, "import depth", vec![]);
+            return;
+        }
+        let Some(text) = self.load(p) else { return };
+        let real = p.canonicalize().unwrap_or_default();
+        let active = matches!(status, "initial" | "matched");
+        if active && !ctx.seen.insert(real.clone()) {
+            self.select("claude-code", p, "duplicate", "same target", text.len(), 0);
+            return;
+        }
+        self.select(
+            "claude-code",
+            p,
+            status,
+            reason,
+            text.len(),
+            if active { text.len() } else { 0 },
+        );
+        if matches!(status, "excluded" | "skipped") {
+            return;
+        }
+        if text.trim().is_empty() {
+            self.finding("EMPTY", p, 1, "", vec![]);
+            return;
+        }
+        if active {
+            self.quality(p, &text, ctx)
+        }
+        ctx.stack.push(real);
+        let mut fence = false;
+        let mut inline = false;
+        for (i, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+                fence = !fence;
+                continue;
+            }
+            if fence {
+                continue;
+            }
+            if line.trim().is_empty() {
+                inline = false
+            }
+            for (index, fragment) in line.split('`').enumerate() {
+                if index > 0 {
+                    inline = !inline
+                }
+                if inline {
+                    continue;
+                }
+                for cap in IMPORT.captures_iter(fragment) {
+                    if !self.step() {
+                        ctx.stack.pop();
+                        return;
+                    }
+                    let value = cap[1].trim_end_matches('.');
+                    if !value.contains('/') && !value.contains('.') {
+                        continue;
+                    }
+                    let alias = format!("@{value}");
+                    let dest = if self
+                        .config
+                        .aliases
+                        .keys()
+                        .any(|k| Path::new(&alias).starts_with(k))
+                    {
+                        self.mapped(&alias, &self.root)
+                    } else {
+                        self.mapped(value, p.parent().unwrap())
+                    };
+                    if value.starts_with("skills/") && self.config.aliases.contains_key("@skills") {
+                        // Skill Checker owns the contents of this catalog.
+                        if self
+                            .config
+                            .skill_catalog
+                            .as_ref()
+                            .is_some_and(|d| self.root.join(d).is_dir())
+                            && self.safe(&dest).is_err()
+                        {
+                            self.finding("REFERENCE_MISSING", p, i + 1, "skill", vec![])
+                        }
+                        continue;
+                    }
+                    if dest.symlink_metadata().is_err() {
+                        self.finding("IMPORT_MISSING", p, i + 1, "local import", vec![])
+                    } else if let Ok(actual) = self.safe(&dest)
+                        && ctx.stack.contains(&actual)
+                    {
+                        self.finding(
+                            "IMPORT_CYCLE",
+                            p,
+                            i + 1,
+                            "",
+                            ctx.stack
+                                .iter()
+                                .chain([&actual])
+                                .map(|x| self.label(x))
+                                .collect(),
+                        )
+                    } else {
+                        self.visit(&dest, status, "native import", ctx)
+                    }
+                }
+            }
+        }
+        ctx.stack.pop();
+    }
+}
