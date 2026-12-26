@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Close a code fence only at a matching marker of at least the opening length, and a code span only at a backtick run of the same length. Nested examples no longer report `IMPORT_MISSING` or `CONFLICT`, and a different marker inside a fence no longer hides the imports after it.
 - Visit only the files below the literal prefix of a rule path pattern. A project with thousands of files no longer exhausts the step budget on patterns such as `mobile/**`.
 - Document how to exclude ignored local directories that exhaust the scan budget.
 

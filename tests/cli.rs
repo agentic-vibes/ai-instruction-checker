@@ -729,6 +729,41 @@ fn codex_user_and_project_budgets_are_separate() {
     assert_eq!(v["instructions"][1]["estimated_tokens"], 2);
     assert_eq!(status(&v, "AGENTS.md"), "truncated");
 }
+#[test]
+fn code_examples_hide_imports_and_directives_only_until_they_close() {
+    let args = &["check", "--profile", "claude-code"];
+    for (text, code) in [
+        // A longer fence quotes a shorter one.
+        ("````md\n```\n@missing/one.md\n```\n````\n", 0),
+        ("~~~~\n~~~\n@missing/one.md\n~~~\n~~~~\n", 0),
+        // Another marker, a shorter run or an info string does not close a fence.
+        ("```\n~~~\n@missing/one.md\n```\n", 0),
+        ("```\n```sh\n@missing/one.md\n```\n", 0),
+        ("```sh\n~~~\n```\n@missing/one.md\n", 1),
+        ("````\n```\n````\n@missing/one.md\n", 1),
+        ("```\ncode\n`````\n@missing/one.md\n", 1),
+        // Inline code that starts a line is not a fence.
+        ("```inline```\n@missing/one.md\n", 1),
+        // A span ends at a run of the same length.
+        ("Write ``@missing/one.md`` here\n", 0),
+        ("Write ``a ` @missing/one.md`` here\n", 0),
+        ("Write ``a\n@missing/one.md`` here\n", 0),
+        ("Write ``a`` then @missing/one.md\n", 1),
+        ("Write `a` then @missing/one.md\n", 1),
+    ] {
+        let d = tempdir().unwrap();
+        put(d.path(), "CLAUDE.md", text);
+        let v = run(d.path(), args, code);
+        assert_eq!(has(&v, "IMPORT_MISSING"), code == 1, "{text}");
+    }
+    let d = tempdir().unwrap();
+    put(
+        d.path(),
+        "CLAUDE.md",
+        "Always run tests\n\n````md\n```\nNever run tests\n```\n````\n",
+    );
+    assert!(!has(&run(d.path(), args, 0), "CONFLICT"));
+}
 
 #[test]
 fn closed_output_pipe_does_not_panic() {

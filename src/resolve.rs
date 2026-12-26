@@ -24,6 +24,49 @@ pub(super) fn header(text: &str) -> Result<(Value, &str), usize> {
     }
     Err(1)
 }
+/// Reports whether a line belongs to a fenced block. Only a run of the same marker that is at
+/// least as long as the opening one closes the block, so a longer fence can quote a shorter one.
+fn fenced(line: &str, open: &mut Option<(char, usize)>) -> bool {
+    let line = line.trim();
+    let marker = line.chars().next().filter(|c| matches!(c, '`' | '~'));
+    let run = marker.map_or(0, |m| line.chars().take_while(|c| *c == m).count());
+    let rest = &line[run..];
+    match (*open, marker) {
+        (Some((m, n)), _) => {
+            if marker == Some(m) && run >= n && rest.is_empty() {
+                *open = None
+            }
+            true
+        }
+        (None, Some(m)) if run >= 3 && !(m == '`' && rest.contains('`')) => {
+            *open = Some((m, run));
+            true
+        }
+        _ => false,
+    }
+}
+/// Returns the parts of a line outside code spans. A span ends at a backtick run as long as the
+/// one that opened it. `open` carries the length of an unclosed run to the next line.
+fn outside_spans<'a>(mut line: &'a str, open: &mut usize) -> Vec<&'a str> {
+    let mut parts = vec![];
+    loop {
+        let end = line.find('`').unwrap_or(line.len());
+        if *open == 0 {
+            parts.push(&line[..end])
+        }
+        line = &line[end..];
+        if line.is_empty() {
+            return parts;
+        }
+        let run = line.bytes().take_while(|b| *b == b'`').count();
+        if *open == 0 {
+            *open = run
+        } else if *open == run {
+            *open = 0
+        }
+        line = &line[run..];
+    }
+}
 #[derive(Default)]
 struct Context {
     seen: BTreeSet<PathBuf>,
@@ -137,13 +180,9 @@ impl Scan {
         if let Some(first) = ctx.content.insert(t.clone(), self.label(p)) {
             self.finding("DUPLICATE_CONTENT", p, 1, "", vec![first])
         }
-        let mut fence = false;
+        let mut fence = None;
         for (i, line) in t.lines().enumerate() {
-            if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-                fence = !fence;
-                continue;
-            }
-            if fence {
+            if fenced(line, &mut fence) {
                 continue;
             }
             let line = line.trim().trim_start_matches("- ");
@@ -394,26 +433,16 @@ impl Scan {
             self.quality(p, &text, ctx)
         }
         ctx.stack.push(real);
-        let mut fence = false;
-        let mut inline = false;
+        let mut fence = None;
+        let mut span = 0;
         for (i, line) in text.lines().enumerate() {
-            if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-                fence = !fence;
-                continue;
-            }
-            if fence {
+            if fenced(line, &mut fence) {
                 continue;
             }
             if line.trim().is_empty() {
-                inline = false
+                span = 0
             }
-            for (index, fragment) in line.split('`').enumerate() {
-                if index > 0 {
-                    inline = !inline
-                }
-                if inline {
-                    continue;
-                }
+            for fragment in outside_spans(line, &mut span) {
                 for cap in IMPORT.captures_iter(fragment) {
                     if !self.step() {
                         ctx.stack.pop();
