@@ -24,17 +24,6 @@ pub(super) fn header(text: &str) -> Result<(Value, &str), usize> {
     }
     Err(1)
 }
-/// Leading path components of a glob that contain no pattern syntax.
-fn literal_prefix(pattern: &Path) -> PathBuf {
-    pattern
-        .components()
-        .take_while(|c| {
-            !c.as_os_str()
-                .to_string_lossy()
-                .contains(['*', '?', '[', ']', '{', '}', '\\'])
-        })
-        .collect()
-}
 #[derive(Default)]
 struct Context {
     seen: BTreeSet<PathBuf>,
@@ -292,7 +281,7 @@ impl Scan {
                             .literal_separator(true)
                             .build()
                             .ok()?;
-                        Some((literal_prefix(&pattern), g))
+                        Some((self.literal_prefix(&pattern), g))
                     })
                 else {
                     return self.bad_filter(p);
@@ -352,6 +341,21 @@ impl Scan {
         } else {
             ("conditional", "path filter")
         }
+    }
+    /// Path up to the first component below the root that contains pattern syntax.
+    fn literal_prefix(&self, pattern: &Path) -> PathBuf {
+        // The root is never a pattern, although `\\?\` or `[x]` in it looks like one.
+        let relative = pattern.strip_prefix(&self.root).unwrap_or(pattern);
+        self.root.join(
+            relative
+                .components()
+                .take_while(|c| {
+                    !c.as_os_str()
+                        .to_string_lossy()
+                        .contains(['*', '?', '[', ']', '{', '}', '\\'])
+                })
+                .collect::<PathBuf>(),
+        )
     }
     fn bad_filter(&mut self, p: &Path) -> (&'static str, &'static str) {
         self.finding("PATH_FILTER", p, 2, "paths", vec![]);

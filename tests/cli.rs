@@ -126,7 +126,7 @@ fn filters_and_aliases() {
 #[test]
 fn filters_visit_only_files_below_their_literal_prefix() {
     let d = tempdir().unwrap();
-    let r = d.path();
+    let r = &d.path().join("root[x]");
     for i in 0..2_000 {
         put(r, &format!("src/{i}.rs"), "");
     }
