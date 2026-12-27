@@ -73,7 +73,7 @@ manual upgrade to a build that supports it.
 
 ## Changelog
 
-See the [changelog](CHANGELOG.md) for release history.
+See the [changelog](CHANGELOG.md) for release history and the [AI Olympus trial](docs/olympus-trial.md) for migration results.
 
 ## License
 

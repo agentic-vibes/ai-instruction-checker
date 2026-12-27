@@ -1,6 +1,6 @@
 [package]
 name = "ai-instruction-checker"
-version = "0.2.0-rc.1"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
 description = "Offline project instruction and agent diagnostics for Codex and Claude Code"
