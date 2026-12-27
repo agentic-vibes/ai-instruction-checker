@@ -1,5 +1,6 @@
 # AI Instruction Checker
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/agentic-vibes/ai-instruction-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/agentic-vibes/ai-instruction-checker/actions/workflows/ci.yml)
 
 Inspect which project instructions Codex or Claude Code would load and check their agent definitions. The Rust CLI and library work offline and leave the scanned project unchanged.
@@ -20,24 +21,9 @@ cargo install --locked --path .
 
 Cargo needs the dependencies cached for an offline build. The scanner itself needs no network access.
 
-## Updating
-
-```sh
-ai-instruction-checker update --check
-ai-instruction-checker update
-```
-
-Only these commands contact GitHub. `--check` reads release metadata without
-changing files. `update` downloads a newer stable release for this platform,
-checks SHA-256 and replaces the running executable for its next invocation.
-The installation directory must be writable. Both commands exit 0 on success
-(including when already current) and 2 on failure. For package-managed installs,
-use your package manager. Older binaries without `update` need a one-time
-manual upgrade to a build that supports it.
-
 ## Configuration
 
-Run from the project root or pass `--root`. The checker reads a TOML file only when you pass `--config`. See the [configuration guide](docs/usage.md) for aliases and limits.
+Run from the project root or pass `--root`. The checker reads a TOML file only when you pass `--config`. See the [configuration guide](docs/usage.md) for aliases and limits. When migrating from 0.1.0, check [configured directory requirements](docs/usage.md#migrating-from-010) before enabling the new version in CI.
 
 ## Quick start
 
@@ -56,7 +42,7 @@ The Codex example models a session in an existing `src` directory. Change `--cwd
 
 ## Documentation
 
-The [rule catalog](docs/rules.md) lists the evidence for each finding and the client versions checked. See the [report schema](schemas/report.json) for the JSON structure. For Rust integrations, use [scan and Options](src/lib.rs).
+The [rule catalog](docs/rules.md) lists the evidence for each finding and the client versions checked. See the [report schema](schemas/report.json) for the JSON structure. For Rust integrations, use [scan or scan_with_coverage](src/lib.rs).
 
 ## Testing
 
@@ -69,6 +55,21 @@ cargo run --locked --release --example package
 ```
 
 The last command copies the native binary to `target/dist` and writes its SHA-256 checksum.
+
+## Upgrading
+
+```sh
+ai-instruction-checker update --check
+ai-instruction-checker update
+```
+
+Only these commands contact GitHub. `--check` reads release metadata without
+changing files. `update` downloads a newer stable release for this platform,
+checks SHA-256 and replaces the running executable for its next invocation.
+The installation directory must be writable. Both commands exit 0 on success
+(including when already current) and 2 on failure. For package-managed installs,
+use your package manager. Older binaries without `update` need a one-time
+manual upgrade to a build that supports it.
 
 ## Changelog
 

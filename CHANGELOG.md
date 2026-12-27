@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-rc.1
 
 - Fail incomplete configured inputs, report per-profile discovery and support opt-in path coverage, consumer expectations and role pairs.
 - Close a code fence only at a matching marker of at least the opening length, and a code span only at a backtick run of the same length. Nested examples no longer report `IMPORT_MISSING` or `CONFLICT`, and a different marker inside a fence no longer hides the imports after it.
