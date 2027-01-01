@@ -47,9 +47,46 @@
         "items": { "type": "string", "pattern": "\\S", "not": { "pattern": "[*]" } }
       }
     },
+    "hygiene": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "target_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warn_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "target_lines": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warn_lines": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "claude_context": {
+          "enum": [
+            "unknown",
+            "200k",
+            "1m-opus-sonnet-4.6",
+            "1m-later"
+          ]
+        },
+        "claude_version": {
+          "type": "string",
+          "pattern": "^(unknown|[0-9]+\\.[0-9]+\\.[0-9]+)$"
+        }
+      }
+    },
     "project_doc_max_bytes": {
       "type": "integer",
-      "minimum": 0
+      "minimum": 1
     },
     "instruction_files": {
       "enum": [

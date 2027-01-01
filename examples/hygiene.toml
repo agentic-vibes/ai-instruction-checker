@@ -1,0 +1,11 @@
+project_doc_max_bytes = 32768
+instruction_files = "claude-md-or-agents-md"
+
+[hygiene]
+version = 1
+target_bytes = 10240
+target_lines = 150
+warn_bytes = 20480
+warn_lines = 200
+claude_context = "200k"
+claude_version = "2.1.352"

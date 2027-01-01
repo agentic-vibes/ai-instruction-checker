@@ -223,7 +223,7 @@ fn run(out: &mut impl Write) -> io::Result<ExitCode> {
             for i in report.instructions {
                 writeln!(
                     out,
-                    "{} {} {} {} -> {} scope={} ({}/{}) {}{}",
+                    "{} {} {} {} -> {} scope={} ({}/{}) {}{} chars={:?} lines={:?} omitted={} load={} hygiene={} runtime={}",
                     i.order,
                     i.profile,
                     i.status,
@@ -235,7 +235,13 @@ fn run(out: &mut impl Write) -> io::Result<ExitCode> {
                     i.reason,
                     i.estimated_tokens
                         .map(|n| format!(" ~{n} tokens"))
-                        .unwrap_or_default()
+                        .unwrap_or_default(),
+                    i.characters,
+                    i.lines,
+                    i.omitted,
+                    i.load_mode,
+                    i.hygiene,
+                    i.runtime
                 )?
             }
             for a in report.agents {

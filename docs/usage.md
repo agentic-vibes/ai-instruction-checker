@@ -107,3 +107,32 @@ role = "agents/reviewer.md"
 ```
 
 On a full Claude instruction scan a failed expectation produces a warning. Use `--fail-on warning` in CI. Expectations use literal project-relative virtual paths and never activate instructions or create files. Full scans of both agent profiles check only listed pairs. Each requires both names and a resolved Codex role link to the expected document after aliases. Multiple pairs can share a document. Omit unpaired agents. These checks do not compare prompts, permissions or skill contents.
+
+## Instruction hygiene
+
+Use [the versioned policy](../examples/hygiene.toml) with either command.
+
+```sh
+ai-instruction-checker check . --profile claude-code --config examples/hygiene.toml --format github
+ai-instruction-checker check . --profile all --config examples/hygiene.toml --estimate-tokens --format json
+```
+
+The optional hygiene table targets 10 KiB and 150 lines. Values above 20 KiB or 200 lines warn. Equality is allowed. Use --fail-on warning to enforce warnings. UTF-8 bytes, Unicode scalar values and physical lines are separate. A CRLF is one line break. Included and omitted are byte counts. Estimate tokens from included bytes only. For a generated file, append a documented waiver.
+
+```toml
+[[suppress]]
+rule = "INSTRUCTION_SIZE"
+path = "CLAUDE.md"
+reason = "Generated API guide reviewed with the SDK release"
+```
+
+Set claude_context to unknown, 200k, 1m-opus-sonnet-4.6 or 1m-later.
+The latter three use 40,000, 200,000 and 150,000 characters respectively
+for nested or path-scoped loads and their imports. Startup imports share
+the startup mode. Direct AGENTS.md requires claude_version 2.1.277 or newer.
+Use unknown if the version cannot be established. An explicit @AGENTS.md
+import still works on older profiles. Startup totals never assume that the
+client accepted a larger budget. Use --user-root only for an explicitly
+authorized user directory. The scanner neither reads implicit personal
+settings nor changes the client configuration. To model 96 KiB set
+project_doc_max_bytes = 98304 before the hygiene table.

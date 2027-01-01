@@ -47,3 +47,16 @@ On 2026-12-26 we compared `codex debug prompt-input` with `ai-instruction-checke
 | Root marker ROOT_FIXTURE with project_doc_max_bytes set to 5 | ROOT_ in the client. The checker reports five included bytes and omits the text. |
 
 Claude Code 2.1.352 exposes memory inspection through interactive session commands. We found no equivalent offline prompt dump in its CLI help. Claude results are tested against documented behavior and offline fixtures only. The checker evaluates the requested target in isolation. It cannot observe prior file opens, trust dialogs, managed settings or plugin state. It requires a nonempty agent prompt as a project quality check even where a client permits an empty one.
+
+## Instruction size diagnostics
+
+Documentation checked 2027-01-01 against [Claude Code memory](https://code.claude.com/docs/en/memory) and [Codex project instructions](https://learn.chatgpt.com/docs/agent-configuration/agents-md). Version commands on the reference host reported Claude Code 2.1.352 and Codex CLI 0.180.0-alpha.5.1. These new fixtures exercise static modeling only. No live session or model behavior is asserted.
+
+| Code | Warning and remedy |
+| --- | --- |
+| INSTRUCTION_SIZE | Startup file exceeds configured lines or UTF-8 bytes. Move optional procedures into a skill or a scoped rule. |
+| CLAUDE_STARTUP | A 200K profile reaches the per-file advisory of 40,000 characters. Startup content is still counted in full. Combined warnings and other startup thresholds are unknown. |
+| CLAUDE_LIMIT | On-demand content exceeds the modeled character cap. Only the visible prefix participates in matched imports. |
+| CLAUDE_SKIP | CLAUDE.md exceeds 4 MiB. The checker uses metadata and does not read the body. Character and line counts are null. |
+
+These diagnostics require the version 1 hygiene table. SCAN_LIMIT is independent and still reports an incomplete scan for files beyond the scanner limit. The project budget and Claude truncation and skip rules cannot be suppressed.
