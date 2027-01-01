@@ -125,7 +125,16 @@ impl Scan {
                         budget -= count
                     }
                     if count < n {
-                        self.finding("CODEX_BUDGET", &p, 1, "", vec![]);
+                        self.finding(
+                            "CODEX_BUDGET",
+                            &p,
+                            1,
+                            &format!(
+                                "{n} bytes, {count} available in {} byte project budget",
+                                self.config.project_doc_max_bytes.unwrap_or(32768)
+                            ),
+                            vec![],
+                        );
                         (
                             if count == 0 { "excluded" } else { "truncated" },
                             "combined byte limit",
@@ -263,7 +272,16 @@ impl Scan {
         }
         items.sort_by(|a, b| a.0.cmp(&b.0));
         for (dir, p, is_agent, rule) in items {
-            let (status, reason) = if mode == "managed-only" || is_agent && !agents {
+            let direct = self
+                .config
+                .hygiene
+                .as_ref()
+                .map_or(Some(true), Hygiene::direct);
+            let (status, reason) = if is_agent && agents && direct.is_none() {
+                ("unknown", "unverified Claude version")
+            } else if is_agent && direct == Some(false) {
+                ("excluded", "before Claude Code 2.1.277")
+            } else if mode == "managed-only" || is_agent && !agents {
                 ("excluded", "instructionFiles setting")
             } else if rule {
                 match self.filter(&p, &dir) {
@@ -456,6 +474,33 @@ impl Scan {
             self.finding("SCAN_LIMIT", p, 1, "import depth", vec![]);
             return;
         }
+        if self
+            .config
+            .hygiene
+            .as_ref()
+            .is_some_and(|h| h.direct().is_some())
+            && p.file_name().is_some_and(|s| s == "CLAUDE.md")
+            && let Ok(real) = self.safe(p)
+            && let Ok(meta) = real.metadata()
+            && meta.len() > 4194304
+        {
+            self.finding(
+                "CLAUDE_SKIP",
+                p,
+                1,
+                &format!("{} bytes exceeds 4194304", meta.len()),
+                vec![],
+            );
+            self.select(
+                "claude-code",
+                p,
+                "skipped",
+                "over 4 MiB",
+                meta.len() as usize,
+                0,
+            );
+            return;
+        }
         let Some(text) = self.load(p) else { return };
         let real = p.canonicalize().unwrap_or_default();
         let active = matches!(status, "initial" | "matched");
@@ -463,15 +508,52 @@ impl Scan {
             self.select("claude-code", p, "duplicate", "same target", text.len(), 0);
             return;
         }
+        let mut visible = text.len();
+        if let Some(h) = &self.config.hygiene
+            && h.direct().is_some()
+            && let Some(max) = h.limit()
+        {
+            if matches!(status, "matched" | "conditional")
+                && let Some((cut, _)) = text.char_indices().nth(max)
+            {
+                visible = cut;
+                self.finding(
+                    "CLAUDE_LIMIT",
+                    p,
+                    1,
+                    &format!(
+                        "{} characters, {max} available on demand",
+                        text.chars().count()
+                    ),
+                    vec![],
+                );
+            } else if status == "initial"
+                && h.claude_context == "200k"
+                && text.chars().count() >= max
+            {
+                self.finding(
+                    "CLAUDE_STARTUP",
+                    p,
+                    1,
+                    &format!("{} characters, advisory at {max}", text.chars().count()),
+                    vec![],
+                );
+            }
+        }
         self.select(
             "claude-code",
             p,
-            status,
+            if active && visible < text.len() {
+                "truncated"
+            } else {
+                status
+            },
             reason,
             text.len(),
-            if active { text.len() } else { 0 },
+            if active { visible } else { 0 },
         );
-        if matches!(status, "excluded" | "skipped") {
+        let text = &text[..visible];
+        if matches!(status, "excluded" | "skipped" | "unknown") {
             return;
         }
         if text.trim().is_empty() {
@@ -479,7 +561,7 @@ impl Scan {
             return;
         }
         if active {
-            self.quality(p, &text, ctx)
+            self.quality(p, &Arc::from(text), ctx)
         }
         ctx.stack.push(real);
         let mut fence = None;

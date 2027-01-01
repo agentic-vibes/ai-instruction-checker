@@ -52,6 +52,26 @@ pub const RULES: &[(&str, &str, &str)] = &[
         "warning",
         "Shorten the chain or raise project_doc_max_bytes",
     ),
+    (
+        "INSTRUCTION_SIZE",
+        "warning",
+        "Move optional procedures to skills or path-scoped rules",
+    ),
+    (
+        "CLAUDE_LIMIT",
+        "warning",
+        "Shorten on-demand instructions and check the omitted suffix",
+    ),
+    (
+        "CLAUDE_STARTUP",
+        "warning",
+        "Reduce startup context and verify the actual client warning",
+    ),
+    (
+        "CLAUDE_SKIP",
+        "warning",
+        "Shrink the instruction file below the client skip threshold",
+    ),
     ("IMPORT_MISSING", "error", "Repair the local import"),
     ("IMPORT_CYCLE", "error", "Remove a recursive import"),
     ("FRONTMATTER", "error", "Fix the YAML header and delimiters"),
@@ -162,6 +182,13 @@ pub struct Selection {
     pub reason: &'static str,
     pub bytes: usize,
     pub included: usize,
+    pub characters: Option<usize>,
+    pub lines: Option<usize>,
+    pub omitted: usize,
+    pub load_mode: &'static str,
+    pub hygiene: &'static str,
+    pub runtime: &'static str,
+    pub char_limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_tokens: Option<usize>,
 }
@@ -244,7 +271,46 @@ impl Scan {
         included: usize,
     ) {
         let origin = p.canonicalize().unwrap_or_else(|_| p.into());
+        let text = self.cache.get(&origin);
+        let characters = text.map(|s| s.chars().count());
+        let lines = text.map(|s| s.lines().count());
+        let mut hygiene = "disabled";
+        let mode = match status {
+            "initial" => "startup",
+            "matched" | "conditional" => "on-demand",
+            "truncated" if profile == "codex" => "startup",
+            "truncated" => "on-demand",
+            _ => "inactive",
+        };
+        let char_limit = self.config.hygiene.as_ref().and_then(|h| {
+            (profile == "claude-code" && mode == "on-demand" && h.direct().is_some())
+                .then(|| h.limit())
+                .flatten()
+        });
+        if let (Some(h), Some(n)) = (&self.config.hygiene, lines)
+            && mode == "startup"
+        {
+            hygiene = if bytes > h.warn_bytes || n > h.warn_lines {
+                let detail = format!(
+                    "{profile} {bytes}/{} bytes, {n}/{} lines",
+                    h.warn_bytes, h.warn_lines
+                );
+                self.finding("INSTRUCTION_SIZE", p, 1, &detail, vec![]);
+                "warning"
+            } else if bytes > h.target_bytes || n > h.target_lines {
+                "above-target"
+            } else {
+                "target"
+            };
+        }
         self.report.instructions.push(Selection {
+            characters,
+            lines,
+            omitted: bytes - included,
+            load_mode: mode,
+            hygiene,
+            runtime: "unknown",
+            char_limit,
             profile,
             path: self.label(p),
             origin: self.label(&origin),

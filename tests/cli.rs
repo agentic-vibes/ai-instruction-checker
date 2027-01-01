@@ -512,6 +512,23 @@ fn every_rule_triggers_and_clears_after_repair() {
             args.extend(["--config", "c.toml"])
         }
         let (file, bad, good) = match id {
+            "CLAUDE_LIMIT" | "CLAUDE_SKIP" | "CLAUDE_STARTUP" | "INSTRUCTION_SIZE" => {
+                put(r, "c.toml", "[hygiene]\nversion=1\nclaude_context='200k'");
+                args.extend(["--config", "c.toml"]);
+                if id == "CLAUDE_LIMIT" {
+                    ("nested/CLAUDE.md", "x".repeat(40001), "ok".into())
+                } else {
+                    (
+                        C,
+                        "x".repeat(match id {
+                            "CLAUDE_SKIP" => 4194305,
+                            "CLAUDE_STARTUP" => 40000,
+                            _ => 20481,
+                        }),
+                        "ok".into(),
+                    )
+                }
+            }
             "CONFIG_INPUT" => {
                 put(r, A, &valid);
                 (
@@ -1067,4 +1084,106 @@ fn coverage_stops_at_the_row_limit() {
     let result = run(r, &["check", "--coverage"], 2);
     assert!(has(&result, "SCAN_LIMIT"));
     assert_eq!(result["coverage"].as_array().unwrap().len(), 8192);
+}
+
+#[test]
+fn hygiene_preserves_client_budgets_and_counts_unicode() {
+    let d = tempdir().unwrap();
+    let root = d.path();
+    put(root, ".git/HEAD", "x");
+    put(root, "AGENTS.md", "č\r\n");
+    put(root, "src/AGENTS.md", "abcdef");
+    let base = "project_doc_max_bytes=5\n[hygiene]\nversion=1\ntarget_bytes=4\nwarn_bytes=4\n";
+    put(root, "config.toml", base);
+    let args = [
+        "check",
+        "--profile",
+        "codex",
+        "--config",
+        "config.toml",
+        "--cwd",
+        "src",
+        "--estimate-tokens",
+    ];
+    let v = run(root, &args, 0);
+    let first = &v["instructions"][0];
+    assert_eq!(first["characters"], 3);
+    assert_eq!(first["lines"], 1);
+    assert_eq!(first["bytes"], 4);
+    assert_eq!(first["estimated_tokens"], 1);
+    assert_eq!(first["hygiene"], "target");
+    assert_eq!(v["instructions"][1]["included"], 1);
+    assert_eq!(v["instructions"][1]["omitted"], 5);
+    assert!(has(&v, "CODEX_BUDGET") && has(&v, "INSTRUCTION_SIZE"));
+    put(
+        root,
+        "config.toml",
+        format!(
+            "{base}\n[[suppress]]\nrule='INSTRUCTION_SIZE'\npath='src/AGENTS.md'\nreason='generated'"
+        ),
+    );
+    let v = run(root, &args, 0);
+    assert!(has(&v, "CODEX_BUDGET") && !has(&v, "INSTRUCTION_SIZE"));
+    put(root, "config.toml", base.replace("bytes=5", "bytes=98304"));
+    put(root, "src/AGENTS.md", "x".repeat(98300));
+    let v = run(root, &args, 0);
+    assert!(!has(&v, "CODEX_BUDGET"));
+    assert_eq!(v["instructions"][1]["included"], 98300);
+}
+
+#[test]
+fn claude_startup_and_nested_limits_are_independent() {
+    let d = tempdir().unwrap();
+    let root = d.path();
+    put(
+        root,
+        "CLAUDE.md",
+        format!("@AGENTS.md\n{}", "a".repeat(40001)),
+    );
+    put(root, "AGENTS.md", "shared");
+    put(root, "src/CLAUDE.md", "č".repeat(40001));
+    put(root, "src/f.php", "");
+    let config = "instruction_files='claude-md-and-agents-md'\n[hygiene]\nclaude_context='200k'";
+    put(root, "config.toml", config);
+    let args = [
+        "explain",
+        "--profile",
+        "claude-code",
+        "--config",
+        "config.toml",
+        "--path",
+        "src/f.php",
+    ];
+    let v = run(root, &args, 0);
+    assert!(has(&v, "CLAUDE_STARTUP") && has(&v, "CLAUDE_LIMIT"));
+    let list = v["instructions"].as_array().unwrap();
+    assert_eq!(
+        list.iter()
+            .filter(|x| x["path"] == "AGENTS.md" && x["included"] == 6)
+            .count(),
+        1
+    );
+    assert!(
+        list.iter()
+            .any(|x| x["path"] == "CLAUDE.md" && x["omitted"] == 0)
+    );
+    assert!(
+        list.iter()
+            .any(|x| x["path"] == "src/CLAUDE.md" && x["omitted"] == 2)
+    );
+    put(root, "config.toml", config.replace("200k", "1m-later"));
+    assert!(!has(&run(root, &args, 0), "CLAUDE_LIMIT"));
+    fs::remove_file(root.join("CLAUDE.md")).unwrap();
+    for (version, expected) in [
+        ("2.1.276", "excluded"),
+        ("2.1.277", "initial"),
+        ("unknown", "unknown"),
+    ] {
+        put(
+            root,
+            "config.toml",
+            format!("{config}\nclaude_version='{version}'"),
+        );
+        assert_eq!(run(root, &args, 0)["instructions"][0]["status"], expected);
+    }
 }

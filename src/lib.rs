@@ -15,6 +15,7 @@ use std::{
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub project_doc_fallback_filenames: Vec<String>,
+    pub hygiene: Option<Hygiene>,
     pub project_doc_max_bytes: Option<usize>,
     pub instruction_files: Option<String>,
     pub aliases: BTreeMap<String, String>,
@@ -52,6 +53,60 @@ pub struct Suppression {
     pub reason: String,
 }
 
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Hygiene {
+    pub version: u8,
+    pub target_bytes: usize,
+    pub target_lines: usize,
+    pub warn_bytes: usize,
+    pub warn_lines: usize,
+    pub claude_context: String,
+    pub claude_version: String,
+}
+impl Default for Hygiene {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            target_bytes: 10240,
+            target_lines: 150,
+            warn_bytes: 20480,
+            warn_lines: 200,
+            claude_context: "unknown".into(),
+            claude_version: "2.1.352".into(),
+        }
+    }
+}
+impl Hygiene {
+    fn limit(&self) -> Option<usize> {
+        match self.claude_context.as_str() {
+            "200k" => Some(40000),
+            "1m-opus-sonnet-4.6" => Some(200000),
+            "1m-later" => Some(150000),
+            _ => None,
+        }
+    }
+    fn direct(&self) -> Option<bool> {
+        let [major, minor, patch]: [u32; 3] = self
+            .claude_version
+            .split('.')
+            .map(str::parse)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some((major, minor, patch) >= (2, 1, 277))
+    }
+    fn valid(&self) -> bool {
+        self.version == 1
+            && self.target_bytes > 0
+            && self.target_lines > 0
+            && self.target_bytes <= self.warn_bytes
+            && self.target_lines <= self.warn_lines
+            && (self.limit().is_some() || self.claude_context == "unknown")
+            && (self.direct().is_some() || self.claude_version == "unknown")
+    }
+}
 pub struct Options {
     pub root: PathBuf,
     pub cwd: PathBuf,

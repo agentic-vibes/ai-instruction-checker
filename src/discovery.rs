@@ -57,7 +57,9 @@ impl Scan {
                 && local(Path::new(s))
                 && !s.contains(['*', '?', '[', ']', '{', '}'])
         };
-        if config.project_doc_fallback_filenames.len() > 64
+        if config.project_doc_max_bytes == Some(0)
+            || config.hygiene.as_ref().is_some_and(|h| !h.valid())
+            || config.project_doc_fallback_filenames.len() > 64
             || config
                 .filter_expectations
                 .iter()
@@ -66,7 +68,10 @@ impl Scan {
                 r.codex.trim().is_empty() || r.claude.trim().is_empty() || !valid_path(&r.role)
             })
             || config.suppress.iter().any(|s| {
-                s.reason.trim().is_empty()
+                matches!(
+                    s.rule.as_str(),
+                    "CODEX_BUDGET" | "CLAUDE_LIMIT" | "CLAUDE_SKIP"
+                ) || s.reason.trim().is_empty()
                     || s.path.is_empty()
                     || !RULES.iter().any(|r| r.0 == s.rule && r.1 != "incomplete")
             })
