@@ -73,8 +73,12 @@ fn escape(s: &str) -> String {
         .replace(',', "%2C")
         .replace(':', "%3A")
 }
-fn main() -> ExitCode {
-    match run(&mut io::stdout().lock()) {
+mod local_profile;
+fn main() -> std::process::ExitCode {
+    local_profile::run(entry)
+}
+fn entry(input_args: Vec<std::ffi::OsString>) -> ExitCode {
+    match run(&mut io::stdout().lock(), input_args) {
         Ok(code) => code,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(error) => {
@@ -84,8 +88,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(out: &mut impl Write) -> io::Result<ExitCode> {
-    let c = Cli::parse();
+fn run(out: &mut impl Write, input_args: Vec<std::ffi::OsString>) -> io::Result<ExitCode> {
+    let c = Cli::try_parse_from(input_args).unwrap_or_else(|error| local_profile::cli_error(error));
     if let Command::Update { check } = c.command {
         return Ok(agentic_vibes_update::run(
             env!("CARGO_PKG_NAME"),
